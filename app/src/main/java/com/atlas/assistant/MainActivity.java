@@ -261,22 +261,20 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences preferences = getPreferences(0);
         String ciphertextText = preferences.getString("groq_key_ciphertext", null);
         String ivText = preferences.getString("groq_key_iv", null);
-        if (ciphertextText == null && ivText == null) {
-            String legacyKey = preferences.getString("groq_key", "");
-            if (legacyKey.isEmpty()) return "";
-            if (!isValidApiKey(legacyKey)) {
-                preferences.edit().remove("groq_key").apply();
-                return "";
-            }
-            storeGroqApiKey(legacyKey);
-            return legacyKey;
-        }
         if (ciphertextText == null || ivText == null) {
+            String legacyKey = preferences.getString("groq_key", "");
+            if (legacyKey.isEmpty() && ciphertextText == null && ivText == null) return "";
+            if (isValidApiKey(legacyKey)) {
+                storeGroqApiKey(legacyKey);
+                return legacyKey;
+            }
+            preferences.edit().remove("groq_key").apply();
             throw new GeneralSecurityException("The saved key is incomplete.");
         }
         try {
             String apiKey = KeystoreCrypto.decrypt(ciphertextText, ivText);
             if (!isValidApiKey(apiKey)) throw new GeneralSecurityException("The saved key is invalid.");
+            preferences.edit().remove("groq_key").apply();
             return apiKey;
         } catch (GeneralSecurityException e) {
             throw new GeneralSecurityException("The saved key could not be decrypted.", e);
@@ -654,7 +652,7 @@ public class MainActivity extends Activity {
         try {
             int current = Settings.System.getInt(
                 getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
-            int reduced = Math.max(10, current - 40);
+            int reduced = Math.max(1, current - 40);
             if (Settings.System.putInt(
                     getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, reduced)) {
                 respondToBoss("I reduced the screen brightness, Boss.");
