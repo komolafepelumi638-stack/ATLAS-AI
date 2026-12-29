@@ -2,6 +2,7 @@ ATLAS Android app
 
 WHAT IT INCLUDES
 - Original ATLAS navy/cyan dashboard with emblem, live local clock, and date
+- Custom electric-cyan ATLAS launcher icon, including adaptive icons on Android 8.0+
 - Colorful two-column shortcuts for Google, YouTube, Chrome, WhatsApp, Facebook,
   Instagram, TikTok, Gmail, Telegram, and Android Settings
 - Groq online chat using openai/gpt-oss-120b
@@ -13,7 +14,9 @@ WHAT IT INCLUDES
   exiting ATLAS
 - Meaning/define/explain requests and ordinary questions use Groq with recent conversation
   context
-- Home-screen widget and Quick Settings tile for user-initiated voice activation
+- Home-screen ATLAS microphone widget; tapping it opens the app and starts user-initiated
+  voice recognition. Add it by long-pressing the home screen and choosing Widgets > ATLAS.
+- Quick Settings tile for user-initiated voice activation
 - Optional notification shortcut; tapping it opens ATLAS and then requests speech input
 - Reminders delivered through Android notifications; reminder text is encrypted until delivery
 
