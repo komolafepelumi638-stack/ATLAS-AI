@@ -1,8 +1,27 @@
 plugins { id 'com.android.application' }
 
+def atlasSigningStoreFile = System.getenv('ATLAS_SIGNING_STORE_FILE')
+def atlasSigningStorePassword = System.getenv('ATLAS_SIGNING_STORE_PASSWORD')
+
+if ((atlasSigningStoreFile == null) != (atlasSigningStorePassword == null)) {
+    throw new GradleException('Both ATLAS signing environment variables must be set together.')
+}
+
 android {
     namespace 'com.atlas.assistant'
     compileSdk 35
+
+    signingConfigs {
+        if (atlasSigningStoreFile != null) {
+            atlasDebug {
+                storeFile file(atlasSigningStoreFile)
+                storePassword atlasSigningStorePassword
+                keyAlias 'atlas-debug'
+                keyPassword atlasSigningStorePassword
+                storeType 'PKCS12'
+            }
+        }
+    }
 
     defaultConfig {
         applicationId 'com.atlas.assistant'
@@ -10,5 +29,13 @@ android {
         targetSdk 35
         versionCode 1
         versionName '1.0'
+    }
+
+    buildTypes {
+        debug {
+            if (atlasSigningStoreFile != null) {
+                signingConfig signingConfigs.atlasDebug
+            }
+        }
     }
 }

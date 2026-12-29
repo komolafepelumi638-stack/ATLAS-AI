@@ -32,5 +32,13 @@ Android settings because the OS does not allow apps to silently change those pro
 Time/date commands use the device's local clock and work offline. The assistant addresses its
 primary user as Boss. App shortcuts only open apps installed on the device.
 
+SIGNING
+The Actions workflow requires repository secrets named ATLAS_DEBUG_KEYSTORE_BASE64 and
+ATLAS_DEBUG_KEYSTORE_PASSWORD. They must contain the Base64-encoded PKCS12 signing keystore and
+its password. The keystore must use the alias "atlas-debug". Keep the same keystore for all future
+builds; replacing it prevents Android from applying an update over an install signed by the old
+key. Local builds without these environment variables continue to use Android's default debug
+signing key.
+
 The supplied background image was not present in the repository or uploaded project files.
 The home screen therefore uses original vector artwork and layered navy/blue gradients instead.
