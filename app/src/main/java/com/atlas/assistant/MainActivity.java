@@ -3,6 +3,7 @@ package com.atlas.assistant;
 import android.app.*;
 import android.os.*;
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.speech.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
@@ -150,6 +151,12 @@ public class MainActivity extends Activity {
                 openGoogle();
             } else if ("Chrome".equals(label)) {
                 openChrome();
+            } else if ("TikTok".equals(label)) {
+                if (launchTikTok()) {
+                    respondToBoss("Opening TikTok for you, Boss.");
+                } else {
+                    respondToBoss("TikTok isn't installed on this device, Boss.");
+                }
             } else if (packageName != null && launchInstalledApp(packageName)) {
                 respondToBoss("Opening " + label + " for you, Boss.");
             } else {
@@ -492,7 +499,13 @@ public class MainActivity extends Activity {
             case "WhatsApp": packageName = "com.whatsapp"; break;
             case "Facebook": packageName = "com.facebook.katana"; break;
             case "Instagram": packageName = "com.instagram.android"; break;
-            case "TikTok": packageName = "com.zhiliaoapp.musically"; break;
+            case "TikTok":
+                if (launchTikTok()) {
+                    respondToBoss("Opening TikTok for you, Boss.");
+                } else {
+                    respondToBoss("TikTok isn't installed on this device, Boss.");
+                }
+                return;
             case "Gmail": packageName = "com.google.android.gm"; break;
             case "Telegram": packageName = "org.telegram.messenger"; break;
             default: return;
@@ -513,6 +526,31 @@ public class MainActivity extends Activity {
         } catch (ActivityNotFoundException e) {
             return false;
         }
+    }
+
+    private boolean launchTikTok() {
+        PackageManager packageManager = getPackageManager();
+        String[] packageNames = {
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.zhiliaoapp.musically.go"
+        };
+        for (String packageName : packageNames) {
+            try {
+                packageManager.getApplicationInfo(packageName, 0);
+            } catch (PackageManager.NameNotFoundException e) {
+                continue;
+            }
+            Intent launch = packageManager.getLaunchIntentForPackage(packageName);
+            if (launch == null) continue;
+            try {
+                startActivity(launch);
+                return true;
+            } catch (ActivityNotFoundException e) {
+                // Try another installed TikTok variant if this one has no launchable activity.
+            }
+        }
+        return false;
     }
 
     private void openGoogle() {
