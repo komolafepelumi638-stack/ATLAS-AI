@@ -618,6 +618,10 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
     @Override public void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         if (recognizer != null) recognizer.destroy();
