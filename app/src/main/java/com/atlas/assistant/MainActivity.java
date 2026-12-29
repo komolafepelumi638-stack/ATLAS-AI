@@ -1,6 +1,8 @@
 package com.atlas.assistant;
 
 import android.app.*;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
 import android.os.*;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -45,6 +47,7 @@ public class MainActivity extends Activity {
     private Button send, speak;
     private android.speech.tts.TextToSpeech tts;
     private SpeechRecognizer recognizer;
+    private AnimatorSet micPulse;
     private boolean ttsReady;
     private boolean exitPending;
     private String pendingSpeech;
@@ -70,6 +73,8 @@ public class MainActivity extends Activity {
     private static final int REQUEST_MICROPHONE = 77;
     private static final int REQUEST_CAMERA = 78;
     private static final int REQUEST_NOTIFICATIONS = 79;
+    private static final int REQUEST_VOICE_NOTIFICATION = 80;
+    private static final int VOICE_NOTIFICATION_ID = 8001;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -139,11 +144,13 @@ public class MainActivity extends Activity {
         send = findViewById(R.id.ask_button);
         speak = findViewById(R.id.microphone_button);
         Button key = findViewById(R.id.api_key_button);
+        Button notificationShortcut = findViewById(R.id.voice_notification_button);
         GridLayout shortcuts = findViewById(R.id.shortcuts_grid);
 
         send.setOnClickListener(v -> askAtlas());
         speak.setOnClickListener(v -> startSpeech());
         key.setOnClickListener(v -> showKeyDialog());
+        notificationShortcut.setOnClickListener(v -> addVoiceNotificationShortcut());
 
         addApp(shortcuts, "Google", "com.google.android.googlequicksearchbox", "G", 0xFF63A9FF);
         addApp(shortcuts, "YouTube", "com.google.android.youtube", "▶", 0xFFFF6068);
@@ -1116,6 +1123,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void addVoiceNotificationShortcut() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+            status.setText("Notification permission is needed for this shortcut, Boss.");
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                REQUEST_VOICE_NOTIFICATION);
+            return;
+        }
+
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) {
+            respondToBoss("I couldn't access notifications on this device, Boss.");
+            return;
+        }
+        String channelId = "atlas_voice_shortcut";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                channelId, "ATLAS voice shortcut", NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("A tap-to-talk shortcut for ATLAS.");
+            manager.createNotificationChannel(channel);
+        }
+
+        Intent launch = new Intent(this, VoiceActivationActivity.class);
+        launch.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent activation = PendingIntent.getActivity(
+            this, VOICE_NOTIFICATION_ID, launch,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder notification = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? new Notification.Builder(this, channelId) : new Notification.Builder(this);
+        notification.setSmallIcon(R.drawable.atlas_mic_icon)
+            .setContentTitle("ATLAS is ready")
+            .setContentText("Tap to open ATLAS and start voice input, Boss.")
+            .setContentIntent(activation)
+            .setAutoCancel(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .addAction(R.drawable.atlas_mic_icon, "Talk to ATLAS", activation);
+        manager.notify(VOICE_NOTIFICATION_ID, notification.build());
+        respondToBoss("I added a voice shortcut to your notifications. Tap it to start talking, Boss.");
+    }
+
     private void respondToBoss(String response) {
         respondToBoss(response, "atlas_reply");
     }
@@ -1162,10 +1210,17 @@ public class MainActivity extends Activity {
             status.setText("Microphone permission requested, Boss.");
             requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, REQUEST_MICROPHONE); return;
         }
-        if (recognizer != null) recognizer.destroy();
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+            stopMicAnimation();
+        }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         recognizer.setRecognitionListener(new RecognitionListener() {
-            public void onReadyForSpeech(Bundle p) { status.setText("Listening, Boss..."); }
+            public void onReadyForSpeech(Bundle p) {
+                status.setText("Listening, Boss...");
+                startMicAnimation();
+            }
             public void onResults(Bundle r) {
                 java.util.ArrayList<String> words = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 releaseRecognizer();
@@ -1202,6 +1257,33 @@ public class MainActivity extends Activity {
         if (recognizer != null) {
             recognizer.destroy();
             recognizer = null;
+        }
+        stopMicAnimation();
+    }
+
+    private void startMicAnimation() {
+        if (speak == null || micPulse != null) return;
+        ObjectAnimator scaleX = ObjectAnimator.ofFloat(speak, "scaleX", 1f, 1.1f, 1f);
+        ObjectAnimator scaleY = ObjectAnimator.ofFloat(speak, "scaleY", 1f, 1.1f, 1f);
+        ObjectAnimator alpha = ObjectAnimator.ofFloat(speak, "alpha", 1f, 0.72f, 1f);
+        scaleX.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        scaleY.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        alpha.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        micPulse = new AnimatorSet();
+        micPulse.playTogether(scaleX, scaleY, alpha);
+        micPulse.setDuration(850);
+        micPulse.start();
+    }
+
+    private void stopMicAnimation() {
+        if (micPulse != null) {
+            micPulse.cancel();
+            micPulse = null;
+        }
+        if (speak != null) {
+            speak.setScaleX(1f);
+            speak.setScaleY(1f);
+            speak.setAlpha(1f);
         }
     }
 
@@ -1243,6 +1325,13 @@ public class MainActivity extends Activity {
             } else {
                 respondToBoss("Notification permission was denied, so I couldn't create that reminder, Boss.");
             }
+        } else if (requestCode == REQUEST_VOICE_NOTIFICATION) {
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                addVoiceNotificationShortcut();
+            } else {
+                respondToBoss("Notification permission was denied, so I couldn't add the voice shortcut, Boss.");
+            }
         }
     }
 
@@ -1252,7 +1341,7 @@ public class MainActivity extends Activity {
 
     @Override public void onDestroy() {
         handler.removeCallbacksAndMessages(null);
-        if (recognizer != null) recognizer.destroy();
+        releaseRecognizer();
         if (tts != null) { tts.stop(); tts.shutdown(); }
         super.onDestroy();
     }

@@ -1,0 +1,11 @@
+.gradle/
+**/build/
+local.properties
+
+# Local signing material and secret exports
+*.keystore
+*.jks
+*.p12
+*KEYSTORE*BASE64*.txt
+*KEYSTORE*PASSWORD*.txt
+atlas-signing.properties

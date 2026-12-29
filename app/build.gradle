@@ -1,8 +1,29 @@
 plugins { id 'com.android.application' }
 
+def atlasKeystorePath = System.getenv('ATLAS_DEBUG_KEYSTORE_PATH')
+def atlasKeystorePassword = System.getenv('ATLAS_DEBUG_KEYSTORE_PASSWORD')
+if (!atlasKeystorePath || !atlasKeystorePassword) {
+    throw new GradleException(
+        'Signed ATLAS builds require ATLAS_DEBUG_KEYSTORE_PATH and ATLAS_DEBUG_KEYSTORE_PASSWORD.')
+}
+
+def atlasKeystoreFile = file(atlasKeystorePath)
+if (!atlasKeystoreFile.isFile()) {
+    throw new GradleException('The configured ATLAS signing keystore file does not exist.')
+}
+
 android {
     namespace 'com.atlas.assistant'
     compileSdk 35
+
+    signingConfigs {
+        atlasPermanent {
+            storeFile atlasKeystoreFile
+            storePassword atlasKeystorePassword
+            keyAlias 'atlas-debug'
+            keyPassword atlasKeystorePassword
+        }
+    }
 
     defaultConfig {
         applicationId 'com.atlas.assistant'
@@ -10,5 +31,14 @@ android {
         targetSdk 35
         versionCode 1
         versionName '1.0'
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.atlasPermanent
+        }
+        release {
+            signingConfig signingConfigs.atlasPermanent
+        }
     }
 }
