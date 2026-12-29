@@ -8,6 +8,10 @@ import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import android.speech.tts.UtteranceProgressListener;
+import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import org.json.*;
 import java.net.*;
 import java.io.*;
@@ -17,10 +21,11 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Calendar;
 import java.util.Locale;
+import java.util.ArrayList;
 
 public class MainActivity extends Activity {
     private EditText question;
-    private TextView answer, status;
+    private TextView answer, status, clockText, dateText;
     private Button send, speak;
     private android.speech.tts.TextToSpeech tts;
     private SpeechRecognizer recognizer;
@@ -29,15 +34,26 @@ public class MainActivity extends Activity {
     private String pendingSpeech;
     private String pendingUtteranceId;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ArrayList<JSONObject> conversationHistory = new ArrayList<>();
+    private final Runnable clockUpdater = new Runnable() {
+        @Override public void run() {
+            if (clockText == null || dateText == null) return;
+            clockText.setText(currentTime());
+            dateText.setText(currentDate());
+            handler.postDelayed(this, 1000);
+        }
+    };
     private static final String PREFS = "atlas_settings";
     private static final String MODEL = "openai/gpt-oss-120b";
     private static final String EXIT_UTTERANCE_ID = "atlas_exit";
+    private static final int MAX_HISTORY_MESSAGES = 10;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().setStatusBarColor(0xFF050B18);
         getWindow().setNavigationBarColor(0xFF050B18);
         buildScreen();
+        handler.post(clockUpdater);
         tts = new android.speech.tts.TextToSpeech(this, result -> {
             if (result == android.speech.tts.TextToSpeech.SUCCESS) {
                 ttsReady = true;
@@ -66,109 +82,78 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        if (getPreferences(0).getString("groq_key", "").isEmpty()) showKeyDialog();
     }
 
     private void buildScreen() {
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(22, 28, 22, 24);
-        root.setBackgroundColor(0xFF050B18);
-        scroll.addView(root);
-        setContentView(scroll);
+        setContentView(R.layout.activity_main);
+        question = findViewById(R.id.question_input);
+        answer = findViewById(R.id.answer_text);
+        status = findViewById(R.id.status_text);
+        clockText = findViewById(R.id.clock_text);
+        dateText = findViewById(R.id.date_text);
+        send = findViewById(R.id.ask_button);
+        speak = findViewById(R.id.microphone_button);
+        Button key = findViewById(R.id.api_key_button);
+        GridLayout shortcuts = findViewById(R.id.shortcuts_grid);
 
-        TextView title = new TextView(this);
-        title.setText("A T L A S");
-        title.setTextColor(0xFF00E5FF);
-        title.setTextSize(30);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title, match(64));
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("YOUR PERSONAL AI ASSISTANT");
-        subtitle.setTextColor(0xFF8FAFCB);
-        subtitle.setGravity(Gravity.CENTER);
-        root.addView(subtitle, match(38));
-
-        question = new EditText(this);
-        question.setSingleLine(false);
-        question.setMinLines(2);
-        question.setTextColor(0xFFFFFFFF);
-        question.setHintTextColor(0xFF8FAFCB);
-        question.setHint("Ask ATLAS anything...");
-        question.setPadding(14, 10, 14, 10);
-        question.setBackgroundColor(0xFF14243A);
-        LinearLayout.LayoutParams qp = match(-2); qp.topMargin = 18;
-        root.addView(question, qp);
-
-        send = button("SEND", 0xFF007BFF);
-        root.addView(send, match(52));
         send.setOnClickListener(v -> askAtlas());
-
-        speak = button("🎙 SPEAK TO ATLAS", 0xFF14243A);
-        speak.setTextColor(0xFF00E5FF);
-        LinearLayout.LayoutParams sp = match(54); sp.topMargin = 10;
-        root.addView(speak, sp);
         speak.setOnClickListener(v -> startSpeech());
-
-        status = new TextView(this);
-        status.setText("Ready when you are, Boss.");
-        status.setTextColor(0xFF8FAFCB);
-        status.setTextSize(13);
-        LinearLayout.LayoutParams st = match(-2); st.topMargin = 14;
-        root.addView(status, st);
-
-        answer = new TextView(this);
-        answer.setTextColor(0xFF00E5FF);
-        answer.setTextSize(16);
-        answer.setPadding(14, 14, 14, 14);
-        answer.setBackgroundColor(0xFF0D1929);
-        LinearLayout.LayoutParams ap = match(-2); ap.topMargin = 8;
-        root.addView(answer, ap);
-
-        TextView heading = new TextView(this);
-        heading.setText("PHONE CONTROL CENTER");
-        heading.setTextColor(0xFF00E5FF);
-        heading.setTextSize(18);
-        heading.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hp = match(58); hp.topMargin = 20;
-        root.addView(heading, hp);
-
-        addApp(root, "WHATSAPP", "com.whatsapp", 0xFF075E54);
-        addApp(root, "YOUTUBE", "com.google.android.youtube", 0xFFCC0000);
-        addApp(root, "INSTAGRAM", "com.instagram.android", 0xFF833AB4);
-        addApp(root, "TIKTOK", "com.zhiliaoapp.musically", 0xFF222222);
-        addApp(root, "CHROME", "com.android.chrome", 0xFF4285F4);
-        addApp(root, "FACEBOOK", "com.facebook.katana", 0xFF1877F2);
-        addApp(root, "GMAIL", "com.google.android.gm", 0xFFB23B32);
-        addApp(root, "TELEGRAM", "org.telegram.messenger", 0xFF229ED9);
-
-        Button settings = button("SETTINGS", 0xFF14243A);
-        root.addView(settings, match(50));
-        settings.setOnClickListener(v -> openSettings());
-        Button key = button("SET GROQ API KEY", 0xFF14243A);
-        root.addView(key, match(50));
         key.setOnClickListener(v -> showKeyDialog());
+
+        addApp(shortcuts, "Google", "com.google.android.googlequicksearchbox", "G", 0xFF63A9FF);
+        addApp(shortcuts, "YouTube", "com.google.android.youtube", "▶", 0xFFFF6068);
+        addApp(shortcuts, "Chrome", "com.android.chrome", "◉", 0xFF63D8C8);
+        addApp(shortcuts, "WhatsApp", "com.whatsapp", "W", 0xFF5BE59A);
+        addApp(shortcuts, "Facebook", "com.facebook.katana", "f", 0xFF6FA8FF);
+        addApp(shortcuts, "Instagram", "com.instagram.android", "◎", 0xFFE78BFF);
+        addApp(shortcuts, "TikTok", "com.zhiliaoapp.musically", "♪", 0xFF64F3E9);
+        addApp(shortcuts, "Gmail", "com.google.android.gm", "M", 0xFFFF8175);
+        addApp(shortcuts, "Telegram", "org.telegram.messenger", "➤", 0xFF67C6FF);
+        addApp(shortcuts, "Settings", null, "⚙", 0xFFB4C7E8);
     }
 
-    private LinearLayout.LayoutParams match(int h) {
-        return new LinearLayout.LayoutParams(-1, h);
-    }
-    private Button button(String text, int color) {
-        Button b = new Button(this); b.setText(text); b.setTextColor(0xFFFFFFFF);
-        b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color));
-        return b;
-    }
-    private void addApp(LinearLayout root, String label, String pkg, int color) {
-        Button b = button(label, color);
-        LinearLayout.LayoutParams p = match(50); p.topMargin = 5;
-        root.addView(b, p);
-        b.setOnClickListener(v -> {
-            if (launchInstalledApp(pkg)) {
+    private void addApp(GridLayout grid, String label, String packageName, String icon, int accent) {
+        Button button = new Button(this);
+        button.setText(icon + "\n" + label);
+        button.setTextColor(accent);
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(dp(4), dp(6), dp(4), dp(6));
+        button.setContentDescription("Open " + label);
+
+        int translucentAccent = Color.argb(68, Color.red(accent), Color.green(accent), Color.blue(accent));
+        GradientDrawable tile = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{translucentAccent, Color.argb(210, 10, 25, 50)});
+        tile.setCornerRadius(dp(16));
+        tile.setStroke(dp(1), Color.argb(170, Color.red(accent), Color.green(accent), Color.blue(accent)));
+        button.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(Color.argb(76, Color.red(accent), Color.green(accent), Color.blue(accent))),
+            tile, null));
+        button.setElevation(dp(2));
+
+        GridLayout.Spec row = GridLayout.spec(GridLayout.UNDEFINED);
+        GridLayout.Spec column = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        GridLayout.LayoutParams params = new GridLayout.LayoutParams(row, column);
+        params.width = 0;
+        params.height = dp(76);
+        params.setMargins(dp(4), dp(4), dp(4), dp(4));
+        grid.addView(button, params);
+
+        button.setOnClickListener(v -> {
+            if ("Settings".equals(label)) {
+                openSettings();
+            } else if ("Google".equals(label)) {
+                openGoogle();
+            } else if ("Chrome".equals(label)) {
+                openChrome();
+            } else if (packageName != null && launchInstalledApp(packageName)) {
                 respondToBoss("Opening " + label + " for you, Boss.");
             } else {
-                respondToBoss(label + " is not installed, Boss.");
+                respondToBoss(label + " is not installed on this device, Boss.");
             }
         });
     }
@@ -218,13 +203,19 @@ public class MainActivity extends Activity {
                 body.put("model", MODEL);
                 JSONArray messages = new JSONArray();
                 messages.put(new JSONObject().put("role", "system")
-                    .put("content", "You are ATLAS, a JARVIS-like personal AI assistant created by Boss. "
-                        + "Boss is your primary user. Always address the user as Boss naturally. "
-                        + "Be clear, polished, friendly, and concise."
-                        + (meaningRequest ? " Explain the requested word or phrase and its meaning simply." : "")));
+                    .put("content", "You are ATLAS, an original, friendly, intelligent, professional "
+                        + "JARVIS-inspired personal AI assistant created by Boss. Boss is your primary "
+                        + "user. Always address the user as Boss naturally. Be clear, polished, and "
+                        + "concise. Do not claim to be another assistant."
+                        + (meaningRequest ? " Clearly explain the requested word or phrase, with a useful example when appropriate." : "")));
                 String prompt = meaningRequest
                     ? "Explain the meaning of this word or phrase: " + extractMeaningTarget(q)
                     : q;
+                synchronized (conversationHistory) {
+                    for (JSONObject previousMessage : conversationHistory) {
+                        messages.put(previousMessage);
+                    }
+                }
                 messages.put(new JSONObject().put("role", "user").put("content", prompt));
                 body.put("messages", messages);
                 try (OutputStream os = conn.getOutputStream()) {
@@ -247,6 +238,7 @@ public class MainActivity extends Activity {
                 }
                 String output = json.getJSONArray("choices").getJSONObject(0)
                     .getJSONObject("message").getString("content");
+                rememberConversation(prompt, output);
                 final String reply = output;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -269,6 +261,7 @@ public class MainActivity extends Activity {
 
     private boolean handleLocalCommand(String command) {
         String request = stripWakeWord(command);
+        if (isMeaningRequest(request)) return false;
         if (isExitCommand(request)) {
             exitPending = true;
             respondToBoss("Understood, Boss. ATLAS is shutting down.", EXIT_UTTERANCE_ID);
@@ -331,10 +324,11 @@ public class MainActivity extends Activity {
     }
 
     private String stripWakeWord(String command) {
-        if (command.startsWith("hey atlas ")) return command.substring(10).trim();
-        if (command.startsWith("atlas ")) return command.substring(6).trim();
-        if (command.endsWith(" atlas")) return command.substring(0, command.length() - 6).trim();
-        return command;
+        String stripped = command;
+        if (stripped.startsWith("hey atlas ")) stripped = stripped.substring(10).trim();
+        else if (stripped.startsWith("atlas ")) stripped = stripped.substring(6).trim();
+        else if (stripped.endsWith(" atlas")) stripped = stripped.substring(0, stripped.length() - 6).trim();
+        return stripped.replaceFirst("\\s+please$", "").trim();
     }
 
     private boolean hasQuestionLead(String command) {
@@ -349,19 +343,27 @@ public class MainActivity extends Activity {
             || command.equals("what is the time") || command.equals("whats the time")
             || command.equals("what time") || command.equals("time please")
             || command.equals("what is the current time")
-            || (command.contains("time") && hasQuestionLead(command)
-                && !command.contains("date"));
+            || command.startsWith("what time is it ")
+            || command.startsWith("what is the time ")
+            || command.startsWith("tell me the time ")
+            || command.startsWith("tell me time ")
+            || command.startsWith("current time ");
     }
 
     private boolean isDateRequest(String command) {
         return command.equals("date") || command.equals("today date")
             || command.equals("todays date") || command.equals("current date")
             || command.equals("tell me the date") || command.equals("tell me date")
+            || command.equals("tell me todays date")
             || command.equals("whats todays date") || command.equals("what is todays date")
             || command.equals("what is the date today") || command.equals("what day is it")
             || command.equals("what is the day") || command.equals("what day is today")
-            || (command.contains("date") && hasQuestionLead(command)
-                && !command.contains("time"));
+            || command.equals("whats the date") || command.equals("what date is it")
+            || command.startsWith("tell me the date ")
+            || command.startsWith("tell me date ")
+            || command.startsWith("tell me todays date ")
+            || command.startsWith("whats todays date ")
+            || command.startsWith("what is todays date ");
     }
 
     private String currentTime() {
@@ -406,13 +408,14 @@ public class MainActivity extends Activity {
     private String identityResponse(String command) {
         switch (command) {
             case "who are you":
+                return "I am ATLAS, your personal AI assistant, Boss.";
             case "what is your name":
             case "whats your name":
-                return "I am ATLAS, Boss, your personal AI assistant. I was created by you.";
+                return "My name is ATLAS, Boss.";
             case "who created you":
-                return "You created me, Boss. I am ATLAS, your personal AI assistant.";
+                return "Boss created me, and I am here to assist you, Boss.";
             case "who is your boss":
-                return "You are, Boss. I am ATLAS, here to assist you.";
+                return "My Boss is my creator and primary user: you, Boss.";
             case "how are you":
                 return "All systems are ready, Boss. How may I assist you?";
             default:
@@ -425,15 +428,29 @@ public class MainActivity extends Activity {
         return command.startsWith("what is the meaning of ")
             || command.startsWith("whats the meaning of ")
             || command.startsWith("what is meaning of ")
-            || command.startsWith("meaning of ");
+            || command.startsWith("meaning of ")
+            || command.startsWith("define ")
+            || command.startsWith("explain ")
+            || command.matches("what does .+ mean");
     }
 
     private String extractMeaningTarget(String questionText) {
         String target = questionText.replaceFirst(
-            "(?i)^\\s*(?:hey\\s+)?(?:atlas[,:]?\\s+)?(?:what\\s+is\\s+the\\s+meaning\\s+of|what['’]?s\\s+the\\s+meaning\\s+of|what\\s+is\\s+meaning\\s+of|meaning\\s+of)\\s*",
+            "(?i)^\\s*(?:hey\\s+)?(?:atlas[,:]?\\s+)?(?:what\\s+is\\s+(?:the\\s+)?meaning\\s+of|what['’]?s\\s+(?:the\\s+)?meaning\\s+of|meaning\\s+of|define(?:\\s+the\\s+(?:word|term|phrase))?|explain(?:\\s+the\\s+(?:word|term|phrase))?|what\\s+does)\\s*",
             "");
+        target = target.replaceFirst("(?i)\\s+mean\\s*$", "");
         target = target.replaceFirst("[?!.]+\\s*$", "").trim();
         return target.isEmpty() ? questionText : target;
+    }
+
+    private void rememberConversation(String userMessage, String assistantMessage) throws JSONException {
+        synchronized (conversationHistory) {
+            conversationHistory.add(new JSONObject().put("role", "user").put("content", userMessage));
+            conversationHistory.add(new JSONObject().put("role", "assistant").put("content", assistantMessage));
+            while (conversationHistory.size() > MAX_HISTORY_MESSAGES) {
+                conversationHistory.remove(0);
+            }
+        }
     }
 
     private boolean isExitCommand(String command) {
@@ -462,15 +479,11 @@ public class MainActivity extends Activity {
 
     private void openShortcut(String app) {
         if (app.equals("Google")) {
-            openWebPage("https://www.google.com", "Google");
+            openGoogle();
             return;
         }
         if (app.equals("Chrome")) {
-            if (!launchInstalledApp("com.android.chrome")) {
-                openWebPage("https://www.google.com", "browser");
-            } else {
-                respondToBoss("Opening Chrome for you, Boss.");
-            }
+            openChrome();
             return;
         }
         String packageName;
@@ -502,12 +515,29 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openWebPage(String url, String label) {
+    private void openGoogle() {
+        if (launchInstalledApp("com.google.android.googlequicksearchbox")) {
+            respondToBoss("Opening Google for you, Boss.");
+            return;
+        }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
-            respondToBoss("Opening " + label + " for you, Boss.");
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com")));
+            respondToBoss("The Google app isn't installed, Boss. Opening Google in your browser.");
         } catch (ActivityNotFoundException e) {
-            respondToBoss("I couldn't open " + label + " because no browser is available, Boss.");
+            respondToBoss("The Google app isn't installed and no browser is available, Boss.");
+        }
+    }
+
+    private void openChrome() {
+        if (launchInstalledApp("com.android.chrome")) {
+            respondToBoss("Opening Chrome for you, Boss.");
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com")));
+            respondToBoss("Chrome isn't installed, Boss. Opening your default browser.");
+        } catch (ActivityNotFoundException e) {
+            respondToBoss("Chrome isn't installed and no browser is available, Boss.");
         }
     }
 

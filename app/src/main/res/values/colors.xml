@@ -1,0 +1,8 @@
+<resources>
+    <color name="atlas_navy">#07142C</color>
+    <color name="atlas_white">#F4F9FF</color>
+    <color name="atlas_cyan">#52E7FF</color>
+    <color name="atlas_muted">#A5B9D7</color>
+    <color name="atlas_hint">#879CB8</color>
+    <color name="atlas_answer_text">#E5F4FF</color>
+</resources>

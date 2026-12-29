@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:centerColor="#0A1D3D"
+                android:endColor="#040A18"
+                android:startColor="#07142C"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/atlas_background_art" />
+</layer-list>
