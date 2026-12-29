@@ -4,10 +4,22 @@ import android.app.*;
 import android.os.*;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
+import android.provider.MediaStore;
+import android.provider.Settings;
 import android.speech.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import android.app.AlarmManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.hardware.camera2.CameraManager;
 import android.speech.tts.UtteranceProgressListener;
 import android.graphics.Color;
 import android.content.res.ColorStateList;
@@ -23,6 +35,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.Calendar;
 import java.util.Locale;
 import java.util.ArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.security.GeneralSecurityException;
 
 public class MainActivity extends Activity {
     private EditText question;
@@ -34,6 +49,10 @@ public class MainActivity extends Activity {
     private boolean exitPending;
     private String pendingSpeech;
     private String pendingUtteranceId;
+    private String pendingReminderText;
+    private long pendingReminderAt;
+    private boolean pendingTorchEnabled;
+    private boolean tiktokInstalledButUnavailable;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<JSONObject> conversationHistory = new ArrayList<>();
     private final Runnable clockUpdater = new Runnable() {
@@ -48,18 +67,25 @@ public class MainActivity extends Activity {
     private static final String MODEL = "openai/gpt-oss-120b";
     private static final String EXIT_UTTERANCE_ID = "atlas_exit";
     private static final int MAX_HISTORY_MESSAGES = 10;
+    private static final int REQUEST_MICROPHONE = 77;
+    private static final int REQUEST_CAMERA = 78;
+    private static final int REQUEST_NOTIFICATIONS = 79;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().setStatusBarColor(0xFF050B18);
         getWindow().setNavigationBarColor(0xFF050B18);
         buildScreen();
+        migrateLegacyGroqApiKey();
         handler.post(clockUpdater);
         tts = new android.speech.tts.TextToSpeech(this, result -> {
             if (result == android.speech.tts.TextToSpeech.SUCCESS) {
-                ttsReady = true;
-                tts.setLanguage(java.util.Locale.US);
-                if (pendingSpeech != null) {
+                int languageResult = tts.setLanguage(Locale.US);
+                ttsReady = languageResult != android.speech.tts.TextToSpeech.LANG_MISSING_DATA
+                    && languageResult != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
+                if (!ttsReady) {
+                    status.setText("Speech output is unavailable, Boss.");
+                } else if (pendingSpeech != null) {
                     String text = pendingSpeech;
                     String utteranceId = pendingUtteranceId;
                     pendingSpeech = null;
@@ -71,18 +97,36 @@ public class MainActivity extends Activity {
             }
         });
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override public void onStart(String utteranceId) {}
+            @Override public void onStart(String utteranceId) {
+                runOnUiThread(() -> status.setText("ATLAS is speaking, Boss..."));
+            }
             @Override public void onDone(String utteranceId) {
+                runOnUiThread(() -> status.setText("ATLAS is ready, Boss."));
                 if (EXIT_UTTERANCE_ID.equals(utteranceId)) {
                     runOnUiThread(MainActivity.this::finish);
                 }
             }
             @Override public void onError(String utteranceId) {
+                runOnUiThread(() -> status.setText("Speech output is unavailable, Boss."));
                 if (EXIT_UTTERANCE_ID.equals(utteranceId)) {
                     runOnUiThread(MainActivity.this::finish);
                 }
             }
         });
+        maybeStartVoiceFromIntent();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        maybeStartVoiceFromIntent();
+    }
+
+    private void maybeStartVoiceFromIntent() {
+        if (!(this instanceof VoiceActivationActivity)) return;
+        status.setText("Starting voice input, Boss...");
+        handler.postDelayed(this::startSpeech, 350);
     }
 
     private void buildScreen() {
@@ -152,11 +196,7 @@ public class MainActivity extends Activity {
             } else if ("Chrome".equals(label)) {
                 openChrome();
             } else if ("TikTok".equals(label)) {
-                if (launchTikTok()) {
-                    respondToBoss("Opening TikTok for you, Boss.");
-                } else {
-                    respondToBoss("TikTok isn't installed on this device, Boss.");
-                }
+                openTikTok();
             } else if (packageName != null && launchInstalledApp(packageName)) {
                 respondToBoss("Opening " + label + " for you, Boss.");
             } else {
@@ -170,24 +210,97 @@ public class MainActivity extends Activity {
         input.setHint("Paste your Groq API key here");
         input.setInputType( android.text.InputType.TYPE_CLASS_TEXT |
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSingleLine(true);
+        input.setFilters(new android.text.InputFilter[]{
+            new android.text.InputFilter.LengthFilter(512)
+        });
         new AlertDialog.Builder(this).setTitle("Connect ATLAS to Groq")
-            .setMessage("Your key is stored on this device. Do not share it, Boss.")
+            .setMessage("Your key is encrypted on this device and never included in the APK, Boss.")
             .setView(input)
             .setPositiveButton("SAVE", (d, w) -> {
                 String k = input.getText().toString().trim();
-                if (!k.isEmpty()) getPreferences(0).edit().putString("groq_key", k).apply();
+                if (!isValidApiKey(k)) {
+                    Toast.makeText(this, "Enter a valid Groq API key, Boss.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                try {
+                    storeGroqApiKey(k);
+                    Toast.makeText(this, "Groq API key saved securely, Boss.", Toast.LENGTH_SHORT).show();
+                } catch (GeneralSecurityException e) {
+                    status.setText("I couldn't secure the API key on this device, Boss.");
+                }
             })
             .setNegativeButton("LATER", null).show();
+    }
+
+    private boolean isValidApiKey(String key) {
+        return key != null && key.length() >= 20 && key.length() <= 512
+            && key.matches("[A-Za-z0-9._-]+");
+    }
+
+    private void storeGroqApiKey(String apiKey) throws GeneralSecurityException {
+        KeystoreCrypto.EncryptedValue encrypted = KeystoreCrypto.encrypt(apiKey);
+        boolean stored = getPreferences(0).edit()
+            .putString("groq_key_ciphertext", encrypted.ciphertext)
+            .putString("groq_key_iv", encrypted.iv)
+            .remove("groq_key")
+            .commit();
+        if (!stored) throw new GeneralSecurityException("The encrypted key could not be saved.");
+    }
+
+    private void migrateLegacyGroqApiKey() {
+        if (!getPreferences(0).contains("groq_key")) return;
+        try {
+            getStoredGroqApiKey();
+        } catch (GeneralSecurityException e) {
+            status.setText("The saved Groq key couldn't be protected. Please enter it again, Boss.");
+        }
+    }
+
+    private String getStoredGroqApiKey() throws GeneralSecurityException {
+        android.content.SharedPreferences preferences = getPreferences(0);
+        String ciphertextText = preferences.getString("groq_key_ciphertext", null);
+        String ivText = preferences.getString("groq_key_iv", null);
+        if (ciphertextText == null && ivText == null) {
+            String legacyKey = preferences.getString("groq_key", "");
+            if (legacyKey.isEmpty()) return "";
+            if (!isValidApiKey(legacyKey)) {
+                preferences.edit().remove("groq_key").apply();
+                return "";
+            }
+            storeGroqApiKey(legacyKey);
+            return legacyKey;
+        }
+        if (ciphertextText == null || ivText == null) {
+            throw new GeneralSecurityException("The saved key is incomplete.");
+        }
+        try {
+            String apiKey = KeystoreCrypto.decrypt(ciphertextText, ivText);
+            if (!isValidApiKey(apiKey)) throw new GeneralSecurityException("The saved key is invalid.");
+            return apiKey;
+        } catch (GeneralSecurityException e) {
+            throw new GeneralSecurityException("The saved key could not be decrypted.", e);
+        }
     }
 
     private void askAtlas() {
         String q = question.getText().toString().trim();
         if (q.isEmpty()) { question.setError("Type a question first, Boss."); return; }
+        if (q.length() > 4000) {
+            question.setError("Please keep questions under 4,000 characters, Boss.");
+            return;
+        }
         String command = normalizeCommand(q);
         if (handleLocalCommand(command)) return;
         boolean meaningRequest = isMeaningRequest(stripWakeWord(command));
 
-        String key = getPreferences(0).getString("groq_key", "");
+        String key;
+        try {
+            key = getStoredGroqApiKey();
+        } catch (GeneralSecurityException e) {
+            status.setText("I couldn't decrypt the saved Groq key. Please save it again, Boss.");
+            return;
+        }
         if (key.isEmpty()) {
             status.setText("Add your Groq API key to ask online questions, Boss.");
             showKeyDialog();
@@ -204,8 +317,11 @@ public class MainActivity extends Activity {
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST"); conn.setConnectTimeout(20000);
                 conn.setReadTimeout(30000); conn.setDoOutput(true);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Authorization", "Bearer " + key);
                 conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Accept", "application/json");
                 JSONObject body = new JSONObject();
                 body.put("model", MODEL);
                 JSONArray messages = new JSONArray();
@@ -229,22 +345,34 @@ public class MainActivity extends Activity {
                     os.write(body.toString().getBytes("UTF-8"));
                 }
                 int code = conn.getResponseCode();
-                InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-                if (stream == null) throw new IOException("No response was received from Groq.");
-                StringBuilder result = new StringBuilder();
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, "UTF-8"))) {
-                    String line;
-                    while ((line = br.readLine()) != null) result.append(line);
-                }
-                JSONObject json = new JSONObject(result.toString());
                 if (code < 200 || code >= 300) {
-                    JSONObject error = json.optJSONObject("error");
-                    String message = error == null ? result.toString()
-                        : error.optString("message", result.toString());
-                    throw new IOException("Groq error (" + code + "): " + message);
+                    throw new IOException("Groq returned HTTP " + code + ".");
                 }
+                InputStream stream = conn.getInputStream();
+                if (stream == null) throw new IOException("Groq returned no response.");
+                byte[] responseBytes;
+                try (InputStream responseStream = stream;
+                     ByteArrayOutputStream responseBuffer = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = responseStream.read(buffer)) != -1) {
+                        if (responseBuffer.size() + count > 1_000_000) {
+                            throw new IOException("Groq response was too large.");
+                        }
+                        responseBuffer.write(buffer, 0, count);
+                    }
+                    responseBytes = responseBuffer.toByteArray();
+                }
+                JSONObject json = new JSONObject(
+                    new String(responseBytes, java.nio.charset.StandardCharsets.UTF_8));
                 String output = json.getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").getString("content");
+                    .getJSONObject("message").getString("content").trim();
+                if (output.isEmpty() || output.length() > 40000) {
+                    throw new IOException("Groq returned an invalid response.");
+                }
+                if (output.matches("(?s).*[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F].*")) {
+                    throw new IOException("Groq returned an invalid response.");
+                }
                 rememberConversation(prompt, output);
                 final String reply = output;
                 runOnUiThread(() -> {
@@ -254,12 +382,25 @@ public class MainActivity extends Activity {
                     send.setEnabled(true);
                 });
             } catch (Exception e) {
-                String msg = e.getMessage() == null ? "the connection failed" : e.getMessage();
-                String reply = "I couldn't connect to Groq, Boss. " + msg;
+                String reply = "I couldn't complete that Groq request, Boss. Check your internet "
+                    + "connection and API key, then try again.";
+                String failureStatus = "Check your internet connection and API key, Boss.";
+                if (e instanceof IOException && e.getMessage() != null
+                        && e.getMessage().startsWith("Groq returned HTTP ")) {
+                    reply = "Groq returned an error. Please check the API key and try again, Boss.";
+                    failureStatus = "Groq rejected or could not process the request. Check the API key, Boss.";
+                    if (e.getMessage().contains(" 429")) {
+                        failureStatus = "Groq is temporarily rate-limiting requests, Boss.";
+                    } else if (e.getMessage().contains(" 5")) {
+                        failureStatus = "Groq is temporarily unavailable, Boss.";
+                    }
+                }
+                final String finalReply = reply;
+                final String finalFailureStatus = failureStatus;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    respondToBoss(reply);
-                    status.setText("Check your internet and API key, Boss.");
+                    respondToBoss(finalReply);
+                    status.setText(finalFailureStatus);
                     send.setEnabled(true);
                 });
             } finally { if (conn != null) conn.disconnect(); }
@@ -275,6 +416,11 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> {
                 if (exitPending) finish();
             }, 10000);
+            return true;
+        }
+
+        if (request.startsWith("remind me ")) {
+            handleReminderCommand(request);
             return true;
         }
 
@@ -305,9 +451,12 @@ public class MainActivity extends Activity {
         if (request.equals("help") || request.equals("commands")
                 || request.equals("what can you do")) {
             respondToBoss("Of course, Boss. I can tell you the local time and date, respond to "
-                + "greetings, explain words using Groq, and answer general questions online. "
+                + "greetings, explain words using Groq, answer general questions online, check "
+                + "battery and connectivity, adjust volume, control the flashlight, and set reminders. "
                 + "Say open Google, YouTube, Chrome, WhatsApp, Facebook, Instagram, TikTok, "
-                + "Gmail, Telegram, or settings to launch them. Say exit or quit to close ATLAS.");
+                + "Gmail, Telegram, Camera, Calculator, Contacts, Messages, Phone, or Settings. "
+                + "Say remind me in 10 minutes to stretch to create a reminder. Say exit or quit "
+                + "to close ATLAS.");
             return true;
         }
 
@@ -317,6 +466,8 @@ public class MainActivity extends Activity {
             return true;
         }
 
+        if (handlePhoneCommand(request)) return true;
+
         String app = appShortcutFor(request);
         if (app != null) {
             openShortcut(app);
@@ -325,9 +476,346 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private boolean handlePhoneCommand(String command) {
+        if (command.equals("check battery") || command.equals("battery")
+                || command.equals("check battery percentage") || command.equals("battery percentage")
+                || command.equals("battery status") || command.equals("am i charging")
+                || command.equals("check charging status") || command.equals("charging status")) {
+            reportBatteryStatus();
+            return true;
+        }
+        if (command.equals("check internet") || command.equals("check internet connectivity")
+                || command.equals("internet status") || command.equals("network status")
+                || command.equals("am i connected to the internet")) {
+            reportNetworkStatus();
+            return true;
+        }
+        if (command.equals("increase volume") || command.equals("volume up")
+                || command.equals("turn the volume up")) {
+            adjustVolume(AudioManager.ADJUST_RAISE);
+            return true;
+        }
+        if (command.equals("reduce volume") || command.equals("lower volume")
+                || command.equals("volume down") || command.equals("turn the volume down")) {
+            adjustVolume(AudioManager.ADJUST_LOWER);
+            return true;
+        }
+        if (command.equals("turn on flashlight") || command.equals("flashlight on")
+                || command.equals("turn on the flashlight")) {
+            setFlashlight(true);
+            return true;
+        }
+        if (command.equals("turn off flashlight") || command.equals("flashlight off")
+                || command.equals("turn off the flashlight")) {
+            setFlashlight(false);
+            return true;
+        }
+        if (command.equals("save battery") || command.equals("turn on battery saver")
+                || command.equals("battery saver")) {
+            openBatterySaverSettings();
+            return true;
+        }
+        if (command.equals("reduce brightness") || command.equals("lower brightness")
+                || command.equals("dim the screen")) {
+            reduceBrightness();
+            return true;
+        }
+        if (command.equals("open wifi settings") || command.equals("open wi fi settings")) {
+            openSettingsPage(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi settings");
+            return true;
+        }
+        if (command.equals("open bluetooth settings")) {
+            openSettingsPage(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth settings");
+            return true;
+        }
+        if (command.equals("open display settings")) {
+            openSettingsPage(Settings.ACTION_DISPLAY_SETTINGS, "Display settings");
+            return true;
+        }
+        if (command.equals("open sound settings")) {
+            openSettingsPage(Settings.ACTION_SOUND_SETTINGS, "Sound settings");
+            return true;
+        }
+        if (command.equals("open battery settings")) {
+            openBatterySaverSettings();
+            return true;
+        }
+        return false;
+    }
+
+    private void adjustVolume(int direction) {
+        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) {
+            respondToBoss("I couldn't access the audio controls, Boss.");
+            return;
+        }
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+        respondToBoss(direction == AudioManager.ADJUST_RAISE
+            ? "I raised the media volume, Boss." : "I lowered the media volume, Boss.");
+    }
+
+    private void reportBatteryStatus() {
+        BatteryManager battery = (BatteryManager) getSystemService(BATTERY_SERVICE);
+        int level = battery == null ? -1
+            : battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        Intent statusIntent = registerReceiver(null,
+            new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (level < 0 && statusIntent != null) {
+            int rawLevel = statusIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = statusIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (rawLevel >= 0 && scale > 0) level = rawLevel * 100 / scale;
+        }
+        if (level < 0) {
+            respondToBoss("I couldn't read the battery level, Boss.");
+            return;
+        }
+        int chargeState = statusIntent == null ? -1
+            : statusIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        String state;
+        if (chargeState == BatteryManager.BATTERY_STATUS_CHARGING
+                || chargeState == BatteryManager.BATTERY_STATUS_FULL) {
+            state = "and it is charging";
+        } else if (chargeState == BatteryManager.BATTERY_STATUS_DISCHARGING
+                || chargeState == BatteryManager.BATTERY_STATUS_NOT_CHARGING) {
+            state = "and it is not charging";
+        } else {
+            state = "and the charging status is unavailable";
+        }
+        respondToBoss("Battery is at " + level + " percent " + state + ", Boss.");
+    }
+
+    private void reportNetworkStatus() {
+        ConnectivityManager connectivity =
+            (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        Network activeNetwork = connectivity == null ? null : connectivity.getActiveNetwork();
+        NetworkCapabilities capabilities = activeNetwork == null || connectivity == null
+            ? null : connectivity.getNetworkCapabilities(activeNetwork);
+        boolean connected = capabilities != null
+            && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        respondToBoss(connected
+            ? "Your device has a working internet connection, Boss."
+            : "Your device is not currently connected to the internet, Boss.");
+    }
+
+    private void setFlashlight(boolean enabled) {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingTorchEnabled = enabled;
+            status.setText("Camera permission is needed to control the flashlight, Boss.");
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQUEST_CAMERA);
+            return;
+        }
+        CameraManager cameraManager = (CameraManager) getSystemService(CAMERA_SERVICE);
+        if (cameraManager == null) {
+            respondToBoss("This device has no flashlight control available, Boss.");
+            return;
+        }
+        try {
+            for (String cameraId : cameraManager.getCameraIdList()) {
+                android.hardware.camera2.CameraCharacteristics characteristics =
+                    cameraManager.getCameraCharacteristics(cameraId);
+                Boolean flashAvailable = characteristics.get(
+                    android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (Boolean.TRUE.equals(flashAvailable)) {
+                    cameraManager.setTorchMode(cameraId, enabled);
+                    respondToBoss(enabled
+                        ? "The flashlight is on, Boss." : "The flashlight is off, Boss.");
+                    return;
+                }
+            }
+            respondToBoss("This device has no flashlight available, Boss.");
+        } catch (android.hardware.camera2.CameraAccessException | SecurityException e) {
+            respondToBoss("Android couldn't change the flashlight state, Boss.");
+        }
+    }
+
+    private void openBatterySaverSettings() {
+        String action = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? Settings.ACTION_BATTERY_SAVER_SETTINGS : Settings.ACTION_SETTINGS;
+        openSettingsPage(action, "Battery Saver settings");
+    }
+
+    private void reduceBrightness() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            openSettingsPage(Settings.ACTION_DISPLAY_SETTINGS, "Display settings");
+            return;
+        }
+        if (!Settings.System.canWrite(this)) {
+            Intent permissionIntent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                android.net.Uri.parse("package:" + getPackageName()));
+            if (startExternalActivity(permissionIntent)) {
+                respondToBoss("Allow ATLAS to change system brightness, then ask me to reduce it again, Boss.");
+            } else {
+                respondToBoss("I couldn't open the brightness permission screen, Boss.");
+            }
+            return;
+        }
+        try {
+            int current = Settings.System.getInt(
+                getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
+            int reduced = Math.max(10, current - 40);
+            if (Settings.System.putInt(
+                    getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, reduced)) {
+                respondToBoss("I reduced the screen brightness, Boss.");
+            } else {
+                respondToBoss("Android didn't allow the brightness change, Boss.");
+            }
+        } catch (Settings.SettingNotFoundException | SecurityException e) {
+            respondToBoss("I couldn't change the screen brightness, Boss.");
+        }
+    }
+
+    private void openSettingsPage(String action, String label) {
+        if (startExternalActivity(new Intent(action))) {
+            respondToBoss("Opening " + label + ", Boss.");
+        } else {
+            respondToBoss("I couldn't open " + label + " on this device, Boss.");
+        }
+    }
+
+    private void handleReminderCommand(String command) {
+        Matcher relative = Pattern.compile(
+            "^remind me in (\\d{1,6}) (seconds?|minutes?|hours?|days?) to (.{1,200})$")
+            .matcher(command);
+        Matcher atTime = Pattern.compile(
+            "^remind me at (\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)? to (.{1,200})$")
+            .matcher(command);
+        long triggerAt;
+        String reminderText;
+        if (relative.matches()) {
+            long amount;
+            try {
+                amount = Long.parseLong(relative.group(1));
+            } catch (NumberFormatException e) {
+                respondToBoss("That reminder time is invalid, Boss.");
+                return;
+            }
+            if (amount < 1 || amount > 525600) {
+                respondToBoss("Please choose a reminder within the next year, Boss.");
+                return;
+            }
+            String unit = relative.group(2);
+            long multiplier = unit.startsWith("second") ? 1000L
+                : unit.startsWith("minute") ? 60000L
+                : unit.startsWith("hour") ? 3600000L : 86400000L;
+            triggerAt = System.currentTimeMillis() + amount * multiplier;
+            reminderText = relative.group(3).trim();
+        } else if (atTime.matches()) {
+            int hour = Integer.parseInt(atTime.group(1));
+            int minute = atTime.group(2) == null ? 0 : Integer.parseInt(atTime.group(2));
+            String meridian = atTime.group(3);
+            if (minute > 59 || (meridian == null && hour > 23)
+                    || (meridian != null && (hour < 1 || hour > 12))) {
+                respondToBoss("That reminder time is invalid, Boss.");
+                return;
+            }
+            if (meridian != null) {
+                hour = hour % 12 + ("pm".equals(meridian) ? 12 : 0);
+            }
+            Calendar calendar = Calendar.getInstance();
+            calendar.set(Calendar.HOUR_OF_DAY, hour);
+            calendar.set(Calendar.MINUTE, minute);
+            calendar.set(Calendar.SECOND, 0);
+            calendar.set(Calendar.MILLISECOND, 0);
+            if (calendar.getTimeInMillis() <= System.currentTimeMillis()) {
+                calendar.add(Calendar.DAY_OF_YEAR, 1);
+            }
+            triggerAt = calendar.getTimeInMillis();
+            reminderText = atTime.group(4).trim();
+        } else {
+            respondToBoss("Try, remind me in 10 minutes to stretch, or remind me at 3:30 pm to call home, Boss.");
+            return;
+        }
+        if (reminderText.isEmpty()) {
+            respondToBoss("Tell me what you would like to be reminded about, Boss.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+            pendingReminderText = reminderText;
+            pendingReminderAt = triggerAt;
+            status.setText("Notification permission is needed for reminders, Boss.");
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                REQUEST_NOTIFICATIONS);
+            return;
+        }
+        NotificationManager notificationManager =
+            (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 24 && notificationManager != null
+                && !notificationManager.areNotificationsEnabled()) {
+            Intent settingsIntent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                settingsIntent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            } else {
+                settingsIntent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + getPackageName()));
+            }
+            if (startExternalActivity(settingsIntent)) {
+                respondToBoss("Enable ATLAS notifications, then ask me to set the reminder again, Boss.");
+            } else {
+                respondToBoss("Notifications are disabled for ATLAS, so I couldn't create that reminder, Boss.");
+            }
+            return;
+        }
+        scheduleReminder(reminderText, triggerAt);
+    }
+
+    private void scheduleReminder(String reminderText, long triggerAt) {
+        AlarmManager alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
+        if (alarmManager == null) {
+            respondToBoss("I couldn't schedule that reminder on this device, Boss.");
+            return;
+        }
+        int reminderId = (int) (System.currentTimeMillis() & 0x7fffffff);
+        if (reminderId == 0) reminderId = 1;
+        KeystoreCrypto.EncryptedValue encryptedReminder;
+        try {
+            encryptedReminder = KeystoreCrypto.encrypt(reminderText);
+        } catch (GeneralSecurityException e) {
+            respondToBoss("I couldn't protect the reminder on this device, Boss.");
+            return;
+        }
+        Intent alarmIntent = new Intent(this, ReminderReceiver.class);
+        alarmIntent.setData(android.net.Uri.parse("atlas-reminder://" + reminderId));
+        alarmIntent.putExtra("reminder_id", reminderId);
+        alarmIntent.putExtra("reminder_ciphertext", encryptedReminder.ciphertext);
+        alarmIntent.putExtra("reminder_iv", encryptedReminder.iv);
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(this, reminderId, alarmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        boolean exact = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    && alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent);
+                exact = true;
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent);
+            }
+        } catch (SecurityException e) {
+            try {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent);
+            } catch (SecurityException fallbackFailure) {
+                respondToBoss("Android did not allow me to schedule that reminder, Boss.");
+                return;
+            }
+        }
+        String reminderTime = new SimpleDateFormat("h:mm a", Locale.US)
+            .format(triggerAt);
+        respondToBoss(exact
+            ? "Reminder set for " + reminderTime + ": " + reminderText + ", Boss."
+            : "Reminder scheduled for about " + reminderTime + ": " + reminderText
+                + ". Android may delay it slightly to save battery, Boss.");
+    }
+
     private String normalizeCommand(String text) {
         return text.toLowerCase(Locale.US).replace("'", "").replace("’", "")
-            .replaceAll("[^a-z0-9]+", " ").trim().replaceAll("\\s+", " ");
+            .replaceAll("[^a-z0-9:]+", " ").trim().replaceAll("\\s+", " ");
     }
 
     private String stripWakeWord(String command) {
@@ -481,6 +969,11 @@ public class MainActivity extends Activity {
         if (appName.equals("tiktok") || appName.equals("tik tok")) return "TikTok";
         if (appName.equals("gmail") || appName.equals("email")) return "Gmail";
         if (appName.equals("telegram")) return "Telegram";
+        if (appName.equals("camera")) return "Camera";
+        if (appName.equals("calculator")) return "Calculator";
+        if (appName.equals("contacts") || appName.equals("contact")) return "Contacts";
+        if (appName.equals("messages") || appName.equals("text messages")) return "Messages";
+        if (appName.equals("phone") || appName.equals("dialer")) return "Phone";
         return null;
     }
 
@@ -493,42 +986,67 @@ public class MainActivity extends Activity {
             openChrome();
             return;
         }
-        String packageName;
+        if (app.equals("TikTok")) {
+            openTikTok();
+            return;
+        }
+        String packageName = null;
+        Intent launchIntent = null;
         switch (app) {
             case "YouTube": packageName = "com.google.android.youtube"; break;
             case "WhatsApp": packageName = "com.whatsapp"; break;
             case "Facebook": packageName = "com.facebook.katana"; break;
             case "Instagram": packageName = "com.instagram.android"; break;
-            case "TikTok":
-                if (launchTikTok()) {
-                    respondToBoss("Opening TikTok for you, Boss.");
-                } else {
-                    respondToBoss("TikTok isn't installed on this device, Boss.");
-                }
-                return;
             case "Gmail": packageName = "com.google.android.gm"; break;
             case "Telegram": packageName = "org.telegram.messenger"; break;
+            case "Camera": launchIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE); break;
+            case "Calculator":
+                launchIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR);
+                break;
+            case "Contacts":
+                launchIntent = new Intent(Intent.ACTION_VIEW,
+                    android.provider.ContactsContract.Contacts.CONTENT_URI);
+                break;
+            case "Messages":
+                launchIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING);
+                break;
+            case "Phone": launchIntent = new Intent(Intent.ACTION_DIAL); break;
             default: return;
         }
-        if (launchInstalledApp(packageName)) {
+        boolean launched = packageName != null
+            ? launchInstalledApp(packageName)
+            : launchIntent != null && startExternalActivity(launchIntent);
+        if (launched) {
             respondToBoss("Opening " + app + " for you, Boss.");
         } else {
-            respondToBoss(app + " is not installed, Boss.");
+            respondToBoss("I couldn't open " + app + ", Boss. Check that a suitable app is installed.");
         }
     }
 
     private boolean launchInstalledApp(String packageName) {
-        Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
-        if (launch == null) return false;
+        PackageManager packageManager = getPackageManager();
         try {
-            startActivity(launch);
-            return true;
-        } catch (ActivityNotFoundException e) {
+            packageManager.getApplicationInfo(packageName, 0);
+        } catch (PackageManager.NameNotFoundException e) {
             return false;
+        }
+        Intent launch = packageManager.getLaunchIntentForPackage(packageName);
+        if (launch == null) return false;
+        return startExternalActivity(launch);
+    }
+
+    private void openTikTok() {
+        if (launchTikTok()) {
+            respondToBoss("Opening TikTok for you, Boss.");
+        } else if (tiktokInstalledButUnavailable) {
+            respondToBoss("TikTok is installed, Boss, but Android couldn't open its launch screen.");
+        } else {
+            respondToBoss("I couldn't find a launchable TikTok installation, Boss.");
         }
     }
 
     private boolean launchTikTok() {
+        tiktokInstalledButUnavailable = false;
         PackageManager packageManager = getPackageManager();
         String[] packageNames = {
             "com.zhiliaoapp.musically",
@@ -541,6 +1059,7 @@ public class MainActivity extends Activity {
             } catch (PackageManager.NameNotFoundException e) {
                 continue;
             }
+            tiktokInstalledButUnavailable = true;
             Intent launch = packageManager.getLaunchIntentForPackage(packageName);
             if (launch == null) continue;
             try {
@@ -551,6 +1070,17 @@ public class MainActivity extends Activity {
             }
         }
         return false;
+    }
+
+    private boolean startExternalActivity(Intent intent) {
+        try {
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
+        } catch (SecurityException e) {
+            return false;
+        }
     }
 
     private void openGoogle() {
@@ -600,12 +1130,30 @@ public class MainActivity extends Activity {
     }
 
     private void speakResponse(String response, String utteranceId) {
+        String speechText = cleanSpeechText(response);
+        if (speechText.isEmpty()) return;
         if (tts == null || !ttsReady) {
-            pendingSpeech = response;
+            pendingSpeech = speechText;
             pendingUtteranceId = utteranceId;
             return;
         }
-        tts.speak(response, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+        tts.speak(speechText, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+    }
+
+    private String cleanSpeechText(String response) {
+        String text = response == null ? "" : response;
+        text = text.replaceAll("(?s)```.*?```", " ");
+        text = text.replaceAll("(?s)`[^`]*`", " ");
+        text = text.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
+        text = text.replaceAll("https?://\\S+", " ");
+        text = text.replaceAll("(?m)^\\s{0,3}#{1,6}\\s*", "");
+        text = text.replaceAll("(?m)^\\s*[-*+]\\s+", "");
+        text = text.replaceAll("(?m)^\\s*\\d+[.)]\\s+", "");
+        text = text.replaceAll("[*_~#>|{}\\[\\]\\\\]", " ");
+        text = text.replaceAll("[^\\p{L}\\p{N}\\s.,!?;:'’\\-]", " ");
+        text = text.replaceAll("\\s+([.,!?;:])", "$1");
+        text = text.replaceAll("([.,!?;:])\\1+", "$1");
+        return text.replaceAll("\\s{2,}", " ").trim();
     }
 
     private void startSpeech() {
@@ -614,7 +1162,7 @@ public class MainActivity extends Activity {
         }
         if (checkSelfPermission("android.permission.RECORD_AUDIO") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             status.setText("Microphone permission requested, Boss.");
-            requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 77); return;
+            requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, REQUEST_MICROPHONE); return;
         }
         if (recognizer != null) recognizer.destroy();
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
@@ -622,9 +1170,18 @@ public class MainActivity extends Activity {
             public void onReadyForSpeech(Bundle p) { status.setText("Listening, Boss..."); }
             public void onResults(Bundle r) {
                 java.util.ArrayList<String> words = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (words != null && !words.isEmpty()) { question.setText(words.get(0)); askAtlas(); }
+                releaseRecognizer();
+                if (words != null && !words.isEmpty()) {
+                    question.setText(words.get(0));
+                    askAtlas();
+                } else {
+                    status.setText("I didn't catch that, Boss. Try again.");
+                }
             }
-            public void onError(int e) { status.setText("Voice input ended, Boss. Tap SPEAK to try again."); }
+            public void onError(int e) {
+                releaseRecognizer();
+                status.setText("Voice input ended, Boss. Tap TALK to try again.");
+            }
             public void onBeginningOfSpeech() {}
             public void onBufferReceived(byte[] b) {}
             public void onEndOfSpeech() {}
@@ -638,20 +1195,55 @@ public class MainActivity extends Activity {
         try {
             recognizer.startListening(i);
         } catch (RuntimeException e) {
-            recognizer.destroy();
-            recognizer = null;
+            releaseRecognizer();
             status.setText("I couldn't start voice input, Boss. Please try again.");
         }
     }
 
+    private void releaseRecognizer() {
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (recognizer != null) {
+            recognizer.cancel();
+            releaseRecognizer();
+            if (!isFinishing()) status.setText("Voice input stopped, Boss.");
+        }
+        super.onStop();
+    }
+
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 77) {
+        if (requestCode == REQUEST_MICROPHONE) {
             if (grantResults.length > 0
-                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 startSpeech();
             } else {
                 status.setText("Microphone permission is needed for voice input, Boss.");
+            }
+        } else if (requestCode == REQUEST_CAMERA) {
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                setFlashlight(pendingTorchEnabled);
+            } else {
+                respondToBoss("Camera permission was denied, so I couldn't control the flashlight, Boss.");
+            }
+        } else if (requestCode == REQUEST_NOTIFICATIONS) {
+            String reminderText = pendingReminderText;
+            long triggerAt = pendingReminderAt;
+            pendingReminderText = null;
+            pendingReminderAt = 0;
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    && reminderText != null) {
+                scheduleReminder(reminderText, triggerAt);
+            } else {
+                respondToBoss("Notification permission was denied, so I couldn't create that reminder, Boss.");
             }
         }
     }

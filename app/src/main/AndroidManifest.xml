@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <queries>
         <package android:name="com.google.android.googlequicksearchbox"/>
         <package android:name="com.whatsapp"/>
@@ -23,11 +28,32 @@
     <application android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:label="ATLAS" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".VoiceActivationActivity" android:exported="false"
+            android:launchMode="singleTop"/>
+        <receiver android:name=".AtlasWidgetProvider" android:exported="true"
+            android:label="ATLAS">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/atlas_widget_info"/>
+        </receiver>
+        <service android:name=".AtlasQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/atlas_mic_icon"
+            android:label="ATLAS"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+        </service>
+        <receiver android:name=".ReminderReceiver" android:exported="false"/>
     </application>
 </manifest>
