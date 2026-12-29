@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <queries>
         <package android:name="com.google.android.googlequicksearchbox"/>
         <package android:name="com.whatsapp"/>
@@ -27,7 +28,10 @@
     </queries>
     <application android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:label="ATLAS" android:usesCleartextTraffic="false">
+        android:label="ATLAS"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
