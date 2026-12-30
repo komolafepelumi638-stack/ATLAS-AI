@@ -3,6 +3,7 @@ package com.atlas.assistant;
 import android.app.*;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
+import android.app.role.RoleManager;
 import android.os.*;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -74,6 +75,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_CAMERA = 78;
     private static final int REQUEST_NOTIFICATIONS = 79;
     private static final int REQUEST_VOICE_NOTIFICATION = 80;
+    private static final int REQUEST_ASSISTANT_ROLE = 81;
     private static final int VOICE_NOTIFICATION_ID = 8001;
 
     @Override public void onCreate(Bundle b) {
@@ -145,12 +147,14 @@ public class MainActivity extends Activity {
         speak = findViewById(R.id.microphone_button);
         Button key = findViewById(R.id.api_key_button);
         Button notificationShortcut = findViewById(R.id.voice_notification_button);
+        Button assistantRole = findViewById(R.id.assistant_role_button);
         GridLayout shortcuts = findViewById(R.id.shortcuts_grid);
 
         send.setOnClickListener(v -> askAtlas());
         speak.setOnClickListener(v -> startSpeech());
         key.setOnClickListener(v -> showKeyDialog());
         notificationShortcut.setOnClickListener(v -> addVoiceNotificationShortcut());
+        assistantRole.setOnClickListener(v -> requestAssistantRole());
 
         addApp(shortcuts, "Google", "com.google.android.googlequicksearchbox", "G", 0xFF63A9FF);
         addApp(shortcuts, "YouTube", "com.google.android.youtube", "▶", 0xFFFF6068);
@@ -1164,6 +1168,41 @@ public class MainActivity extends Activity {
         respondToBoss("I added a voice shortcut to your notifications. Tap it to start talking, Boss.");
     }
 
+    private void requestAssistantRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            RoleManager roleManager = getSystemService(RoleManager.class);
+            if (roleManager == null || !roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                respondToBoss("This Android device doesn't offer a selectable assistant role, Boss.");
+                return;
+            }
+            if (roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                respondToBoss("ATLAS is already your default digital assistant, Boss.");
+                return;
+            }
+            try {
+                startActivityForResult(
+                    roleManager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT),
+                    REQUEST_ASSISTANT_ROLE);
+            } catch (ActivityNotFoundException | SecurityException e) {
+                respondToBoss("I couldn't open Android's default-assistant chooser, Boss.");
+            }
+            return;
+        }
+        openSettingsPage(Settings.ACTION_VOICE_INPUT_SETTINGS, "voice assistant settings");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_ASSISTANT_ROLE) return;
+        RoleManager roleManager = getSystemService(RoleManager.class);
+        if (roleManager != null && roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+            respondToBoss("ATLAS is now your default digital assistant, Boss.");
+        } else {
+            status.setText("ATLAS wasn't selected as the default assistant, Boss.");
+        }
+    }
+
     private void respondToBoss(String response) {
         respondToBoss(response, "atlas_reply");
     }
@@ -1231,6 +1270,7 @@ public class MainActivity extends Activity {
                     status.setText("I didn't catch that, Boss. Try again.");
                 }
             }
+
             public void onError(int e) {
                 releaseRecognizer();
                 status.setText("Voice input ended, Boss. Tap TALK to try again.");
@@ -1251,6 +1291,24 @@ public class MainActivity extends Activity {
             releaseRecognizer();
             status.setText("I couldn't start voice input, Boss. Please try again.");
         }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+                && event.getRepeatCount() == 0) {
+            event.startTracking();
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            startSpeech();
+            return true;
+        }
+        return super.onKeyLongPress(keyCode, event);
     }
 
     private void releaseRecognizer() {

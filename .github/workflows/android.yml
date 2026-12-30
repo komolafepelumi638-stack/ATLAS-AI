@@ -23,20 +23,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle 8.7
+      - name: Set up Android SDK 36
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.13"
 
-      - name: Restore permanent signing key
+      - name: Restore permanent signing key when configured
         env:
           ATLAS_DEBUG_KEYSTORE_BASE64: ${{ secrets.ATLAS_DEBUG_KEYSTORE_BASE64 }}
           ATLAS_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_DEBUG_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           if [[ -z "$ATLAS_DEBUG_KEYSTORE_BASE64" || -z "$ATLAS_DEBUG_KEYSTORE_PASSWORD" ]]; then
-            echo "::error::Add ATLAS_DEBUG_KEYSTORE_BASE64 and ATLAS_DEBUG_KEYSTORE_PASSWORD under repository Settings > Secrets and variables > Actions."
-            exit 1
+            echo "ATLAS_SIGNING_CONFIGURED=false" >> "$GITHUB_ENV"
+            echo "::notice::Permanent signing secrets are unavailable; building a debug APK with Android's local debug key."
+            exit 0
           fi
 
           keystore_file="$RUNNER_TEMP/atlas-debug.keystore"
@@ -63,6 +69,7 @@ jobs:
             printf 'ATLAS_DEBUG_KEYSTORE_PATH=%s\n' "$keystore_file"
             printf 'ATLAS_DEBUG_KEYSTORE_PASSWORD=%s\n' "$ATLAS_DEBUG_KEYSTORE_PASSWORD"
             printf 'ATLAS_SIGNING_CERT_SHA256=%s\n' "$fingerprint"
+            printf 'ATLAS_SIGNING_CONFIGURED=true\n'
           } >> "$GITHUB_ENV"
 
       - name: Build debug APK
@@ -89,19 +96,25 @@ jobs:
 
           signature_report="$RUNNER_TEMP/atlas-apk-signature.txt"
           "$apksigner" verify --verbose --print-certs "$apk" > "$signature_report"
-          apk_fingerprint="$(sed -nE 's/.*certificate SHA-256 digest: ([[:xdigit:]:]+).*/\1/p' \
-            "$signature_report" | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          if [[ "$apk_fingerprint" != "$ATLAS_SIGNING_CERT_SHA256" ]]; then
-            echo "::error::The APK was not signed with the configured permanent ATLAS certificate."
-            exit 1
+          if [[ "${ATLAS_SIGNING_CONFIGURED:-false}" == "true" ]]; then
+            apk_fingerprint="$(sed -nE 's/.*certificate SHA-256 digest: ([[:xdigit:]:]+).*/\1/p' \
+              "$signature_report" | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+            if [[ "$apk_fingerprint" != "$ATLAS_SIGNING_CERT_SHA256" ]]; then
+              echo "::error::The APK was not signed with the configured permanent ATLAS certificate."
+              exit 1
+            fi
           fi
 
           badging="$RUNNER_TEMP/atlas-apk-badging.txt"
           "$aapt" dump badging "$apk" > "$badging"
           grep -Fq "package: name='com.atlas.assistant'" "$badging"
           grep -Fq "sdkVersion:'23'" "$badging"
-          grep -Fq "targetSdkVersion:'35'" "$badging"
-          echo "Verified package com.atlas.assistant, minSdk 23, targetSdk 35, APK integrity, and permanent signing certificate."
+          grep -Fq "targetSdkVersion:'36'" "$badging"
+          if [[ "${ATLAS_SIGNING_CONFIGURED:-false}" == "true" ]]; then
+            echo "Verified package com.atlas.assistant, minSdk 23, targetSdk 36, APK integrity, and permanent signing certificate."
+          else
+            echo "Verified package com.atlas.assistant, minSdk 23, targetSdk 36, and APK integrity."
+          fi
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

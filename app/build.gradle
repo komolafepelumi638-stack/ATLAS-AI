@@ -2,43 +2,54 @@ plugins { id 'com.android.application' }
 
 def atlasKeystorePath = System.getenv('ATLAS_DEBUG_KEYSTORE_PATH')
 def atlasKeystorePassword = System.getenv('ATLAS_DEBUG_KEYSTORE_PASSWORD')
-if (!atlasKeystorePath || !atlasKeystorePassword) {
+def atlasSigningConfigured = atlasKeystorePath && atlasKeystorePassword
+if ((atlasKeystorePath && !atlasKeystorePassword)
+        || (!atlasKeystorePath && atlasKeystorePassword)) {
     throw new GradleException(
-        'Signed ATLAS builds require ATLAS_DEBUG_KEYSTORE_PATH and ATLAS_DEBUG_KEYSTORE_PASSWORD.')
+        'ATLAS_DEBUG_KEYSTORE_PATH and ATLAS_DEBUG_KEYSTORE_PASSWORD must be configured together.')
 }
 
-def atlasKeystoreFile = file(atlasKeystorePath)
-if (!atlasKeystoreFile.isFile()) {
-    throw new GradleException('The configured ATLAS signing keystore file does not exist.')
+def atlasKeystoreFile
+if (atlasSigningConfigured) {
+    atlasKeystoreFile = file(atlasKeystorePath)
+    if (!atlasKeystoreFile.isFile()) {
+        throw new GradleException('The configured ATLAS signing keystore file does not exist.')
+    }
 }
 
 android {
     namespace 'com.atlas.assistant'
-    compileSdk 35
+    compileSdk 36
 
     signingConfigs {
-        atlasPermanent {
-            storeFile atlasKeystoreFile
-            storePassword atlasKeystorePassword
-            keyAlias 'atlas-debug'
-            keyPassword atlasKeystorePassword
+        if (atlasSigningConfigured) {
+            atlasPermanent {
+                storeFile atlasKeystoreFile
+                storePassword atlasKeystorePassword
+                keyAlias 'atlas-debug'
+                keyPassword atlasKeystorePassword
+            }
         }
     }
 
     defaultConfig {
         applicationId 'com.atlas.assistant'
         minSdk 23
-        targetSdk 35
+        targetSdk 36
         versionCode 1
         versionName '1.0'
     }
 
     buildTypes {
         debug {
-            signingConfig signingConfigs.atlasPermanent
+            if (atlasSigningConfigured) {
+                signingConfig signingConfigs.atlasPermanent
+            }
         }
         release {
-            signingConfig signingConfigs.atlasPermanent
+            if (atlasSigningConfigured) {
+                signingConfig signingConfigs.atlasPermanent
+            }
         }
     }
 }

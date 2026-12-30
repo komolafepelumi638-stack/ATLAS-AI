@@ -41,6 +41,24 @@
         </activity>
         <activity android:name=".VoiceActivationActivity" android:exported="false"
             android:launchMode="singleTop"/>
+        <service android:name=".AtlasVoiceInteractionService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/atlas_voice_interaction"/>
+        </service>
+        <service android:name=".AtlasVoiceInteractionSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionSessionService"/>
+            </intent-filter>
+        </service>
         <receiver android:name=".AtlasWidgetProvider" android:exported="true"
             android:label="ATLAS">
             <intent-filter>
