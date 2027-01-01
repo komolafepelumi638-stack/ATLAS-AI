@@ -118,7 +118,7 @@ jobs:
             layout/activity_voice_activation \
             layout/widget_atlas \
             xml/atlas_widget_info \
-            mipmap-anydpi-v26/ic_launcher; do
+            mipmap/ic_launcher; do
             if ! grep -Fq "$required_resource" <<< "$resource_table"; then
               echo "::error::The APK resource table is missing $required_resource"
               exit 1
