@@ -10,23 +10,31 @@ WHAT IT INCLUDES
 - Spoken replies using Android TextToSpeech
 - Groq API key encrypted with AES-GCM using an Android Keystore key
 - Offline voice and text commands for local time/date, greetings, identity, status, help, app
-  shortcuts, phone settings, battery/connectivity status, volume, flashlight, reminders, and
-  exiting ATLAS
+  shortcuts, phone settings, battery/storage/connectivity status, volume, flashlight, reminders,
+  alarms, contact dialing, WhatsApp message preparation, and exiting ATLAS
+- More flexible app-launch phrasing, including "take me to" and "I want to use", with installed
+  launcher apps matched by their visible app name
+- Optional notification reading after the user enables Android notification access; recent
+  notification text is kept in memory only
+- Upcoming ATLAS reminders can be read or cancelled; reminder text remains encrypted in storage
 - Meaning/define/explain requests and ordinary questions use Groq with recent conversation
   context
-- Home-screen ATLAS microphone widget; tapping it opens the app and starts user-initiated
-  voice recognition. Add it by long-pressing the home screen and choosing Widgets > ATLAS.
+- Home-screen ATLAS microphone widget; tapping it opens a focused voice screen and immediately
+  starts user-initiated voice recognition. Add it by long-pressing the home screen and choosing
+  Widgets > ATLAS.
 - Quick Settings tile for user-initiated voice activation
 - Optional notification shortcut; tapping it opens ATLAS and then requests speech input
 - Reminders delivered through Android notifications; reminder text is encrypted until delivery
 
 BUILD
-Push to main/master or run the "Build ATLAS APK" workflow from the Actions tab. Download the
-ATLAS-debug-APK artifact from the completed workflow run. The APK is at:
+Pushes to main/master and pull requests targeting those branches run the Android build workflow.
+It can also be started manually from the Actions tab. Download the ATLAS-debug-APK artifact from
+the completed run. The APK output path is:
 app/build/outputs/apk/debug/app-debug.apk
 
-The project uses Android Gradle Plugin 8.6.1, Gradle 8.7, Java 17, and Android SDK 35. It has
-no third-party runtime dependencies. Groq keys are encrypted locally with Android Keystore and
+The project uses Android Gradle Plugin 8.13.2, Gradle 8.13, Java 17, and Android SDK 36
+(Android 16). It has no third-party runtime dependencies. Groq keys are encrypted locally with
+Android Keystore and
 sent only to the fixed HTTPS Groq endpoint; a key used by any client app can still be extracted
 from a compromised or instrumented device, so a secure backend is preferable for public
 distribution. Voice input is started only after a user taps TALK, the widget, or the Quick
@@ -37,21 +45,30 @@ Reminders request notification permission only when one is created. Some setting
 Android settings because the OS does not allow apps to silently change those protected controls.
 Time/date commands use the device's local clock and work offline. The assistant addresses its
 primary user as Boss. App shortcuts only open apps installed on the device.
+Calling a contact requests Contacts permission and opens the system dialer for confirmation;
+ATLAS does not place calls directly or act as the default phone app for incoming-call control.
+WhatsApp message commands prefill the WhatsApp share
+composer but never send without user confirmation. Reading notifications requires the user to
+enable ATLAS in Android's notification-access settings and only includes notifications received
+after access is enabled. Alarm commands hand off to the installed alarm app. Android does not
+permit an ordinary app to take silent screenshots or continuously listen for a wake word while
+backgrounded; the home-screen widget starts recognition only after the user taps it. Android
+requires explicit user permission for microphone, contacts, camera/flashlight, notification
+posting, and notification reading, and may delay non-exact reminders to conserve battery.
 
 SIGNING
-Debug and release APKs use one permanent signing certificate. GitHub Actions requires these
-repository Actions secrets; it stops rather than falling back to Android's temporary debug key
-if either is missing:
+Configure these repository Actions secrets to keep the same signing certificate across builds:
 - ATLAS_DEBUG_KEYSTORE_BASE64: the Base64 text of the private atlas-debug.keystore file
 - ATLAS_DEBUG_KEYSTORE_PASSWORD: the password for that keystore
 
 Add them in the repository at Settings > Secrets and variables > Actions > New repository secret.
 Keep the keystore and password files separate and private. Never commit or share either value in
-source code, issues, or workflow logs. Changing the signing certificate prevents in-place updates:
-uninstall an older build signed with a different certificate once; all builds signed with this
-permanent certificate can update each other while retaining application ID com.atlas.assistant.
-The workflow verifies APK integrity, package name, min/target SDK, and certificate fingerprint
-before publishing the ATLAS-debug-APK artifact.
+source code, issues, or workflow logs. If both secrets are absent, CI still creates an installable
+debug APK using the runner's temporary Android debug key; that APK cannot update an install signed
+with another certificate and may require uninstalling before a later CI build can be installed.
+The workflow verifies APK signature, integrity, package name, min/target SDK, and (when configured)
+the permanent certificate fingerprint before publishing the artifact. Release builds should use
+the permanent signing credentials.
 
 The supplied background image was not present in the repository or uploaded project files.
 The home screen therefore uses original vector artwork and layered navy/blue gradients instead.

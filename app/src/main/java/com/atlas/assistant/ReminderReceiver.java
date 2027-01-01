@@ -19,7 +19,10 @@ public class ReminderReceiver extends BroadcastReceiver {
         int reminderId = intent.getIntExtra("reminder_id", 0);
         if (Build.VERSION.SDK_INT >= 33
                 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) return;
+                    != PackageManager.PERMISSION_GRANTED) {
+            AtlasReminderStore.remove(context, reminderId);
+            return;
+        }
         String ciphertext = intent.getStringExtra("reminder_ciphertext");
         String iv = intent.getStringExtra("reminder_iv");
         if (ciphertext == null || iv == null) return;
@@ -27,9 +30,11 @@ public class ReminderReceiver extends BroadcastReceiver {
         try {
             reminderText = KeystoreCrypto.decrypt(ciphertext, iv);
         } catch (GeneralSecurityException e) {
+            AtlasReminderStore.remove(context, reminderId);
             showUnlockFailure(context, reminderId);
             return;
         }
+        AtlasReminderStore.remove(context, reminderId);
         if (reminderText.trim().isEmpty()) return;
 
         NotificationManager manager = context.getSystemService(NotificationManager.class);

@@ -1,5 +1,5 @@
 <resources>
     <string name="widget_description">ATLAS voice assistant shortcut</string>
     <string name="widget_logo_description">Original ATLAS emblem</string>
-    <string name="widget_mic_description">Open ATLAS and start voice input</string>
+    <string name="widget_mic_description">Start ATLAS voice input</string>
 </resources>

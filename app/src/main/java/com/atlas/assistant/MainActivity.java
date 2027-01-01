@@ -10,9 +10,14 @@ import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.Uri;
 import android.os.BatteryManager;
+import android.os.Environment;
+import android.os.StatFs;
 import android.provider.MediaStore;
+import android.provider.AlarmClock;
 import android.provider.Settings;
+import android.provider.ContactsContract;
 import android.speech.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
@@ -37,6 +42,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.Calendar;
 import java.util.Locale;
 import java.util.ArrayList;
+import java.util.Collections;
+import android.database.Cursor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.security.GeneralSecurityException;
@@ -56,6 +63,7 @@ public class MainActivity extends Activity {
     private long pendingReminderAt;
     private boolean pendingTorchEnabled;
     private boolean tiktokInstalledButUnavailable;
+    private String pendingContactCall;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<JSONObject> conversationHistory = new ArrayList<>();
     private final Runnable clockUpdater = new Runnable() {
@@ -74,18 +82,25 @@ public class MainActivity extends Activity {
     private static final int REQUEST_CAMERA = 78;
     private static final int REQUEST_NOTIFICATIONS = 79;
     private static final int REQUEST_VOICE_NOTIFICATION = 80;
+    private static final int REQUEST_CONTACTS = 81;
     private static final int VOICE_NOTIFICATION_ID = 8001;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().setStatusBarColor(0xFF050B18);
         getWindow().setNavigationBarColor(0xFF050B18);
-        buildScreen();
+        if (this instanceof VoiceActivationActivity) {
+            buildVoiceScreen();
+        } else {
+            buildScreen();
+        }
         migrateLegacyGroqApiKey();
         handler.post(clockUpdater);
         tts = new android.speech.tts.TextToSpeech(this, result -> {
             if (result == android.speech.tts.TextToSpeech.SUCCESS) {
                 int languageResult = tts.setLanguage(Locale.US);
+                tts.setSpeechRate(0.94f);
+                tts.setPitch(0.9f);
                 ttsReady = languageResult != android.speech.tts.TextToSpeech.LANG_MISSING_DATA
                     && languageResult != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
                 if (!ttsReady) {
@@ -162,6 +177,18 @@ public class MainActivity extends Activity {
         addApp(shortcuts, "Gmail", "com.google.android.gm", "M", 0xFFFF8175);
         addApp(shortcuts, "Telegram", "org.telegram.messenger", "➤", 0xFF67C6FF);
         addApp(shortcuts, "Settings", null, "⚙", 0xFFB4C7E8);
+    }
+
+    private void buildVoiceScreen() {
+        setContentView(R.layout.activity_voice_activation);
+        question = findViewById(R.id.question_input);
+        answer = findViewById(R.id.answer_text);
+        status = findViewById(R.id.status_text);
+        send = findViewById(R.id.ask_button);
+        speak = findViewById(R.id.microphone_button);
+        speak.setOnClickListener(v -> startSpeech());
+        send.setOnClickListener(v -> askAtlas());
+        findViewById(R.id.voice_done_button).setOnClickListener(v -> finish());
     }
 
     private void addApp(GridLayout grid, String label, String packageName, String icon, int accent) {
@@ -414,6 +441,10 @@ public class MainActivity extends Activity {
 
     private boolean handleLocalCommand(String command) {
         String request = stripWakeWord(command);
+        if (request.isEmpty()) {
+            respondToBoss("Yes, Boss. I'm listening.");
+            return true;
+        }
         if (isMeaningRequest(request)) return false;
         if (isExitCommand(request)) {
             exitPending = true;
@@ -424,6 +455,31 @@ public class MainActivity extends Activity {
             return true;
         }
 
+        if (request.equals("read reminders") || request.equals("upcoming reminders")
+                || request.equals("read upcoming reminders")
+                || request.equals("what are my reminders")
+                || request.equals("read my reminders")) {
+            readUpcomingReminders();
+            return true;
+        }
+        if (request.startsWith("cancel reminder") || request.equals("cancel all reminders")) {
+            cancelReminder(request);
+            return true;
+        }
+        if (request.startsWith("call ")) {
+            callContact(request.substring(5).trim());
+            return true;
+        }
+        if (request.startsWith("whatsapp message ")
+                || request.startsWith("send whatsapp message ")
+                || request.startsWith("prepare whatsapp message ")) {
+            prepareWhatsAppMessage(request);
+            return true;
+        }
+        if (request.startsWith("set alarm for ")) {
+            setAlarm(request.substring("set alarm for ".length()).trim());
+            return true;
+        }
         if (request.startsWith("remind me ")) {
             handleReminderCommand(request);
             return true;
@@ -448,6 +504,11 @@ public class MainActivity extends Activity {
             respondToBoss(greeting);
             return true;
         }
+        if (request.equals("thank you") || request.equals("thanks")
+                || request.equals("thanks atlas")) {
+            respondToBoss("Always a pleasure, Boss.");
+            return true;
+        }
 
         if (isIdentityRequest(request)) {
             respondToBoss(identityResponse(request));
@@ -457,16 +518,19 @@ public class MainActivity extends Activity {
                 || request.equals("what can you do")) {
             respondToBoss("Of course, Boss. I can tell you the local time and date, respond to "
                 + "greetings, explain words using Groq, answer general questions online, check "
-                + "battery and connectivity, adjust volume, control the flashlight, and set reminders. "
+                + "battery, storage, notifications, and connectivity, adjust volume, control "
+                + "the flashlight, call contacts, prepare WhatsApp messages, and manage reminders. "
                 + "Say open Google, YouTube, Chrome, WhatsApp, Facebook, Instagram, TikTok, "
                 + "Gmail, Telegram, Camera, Calculator, Contacts, Messages, Phone, or Settings. "
-                + "Say remind me in 10 minutes to stretch to create a reminder. Say exit or quit "
+                + "Say remind me in 10 minutes to stretch to create a reminder. "
+                + "Say set alarm for 7:30 am to open your alarm app. Say exit or quit "
                 + "to close ATLAS.");
             return true;
         }
 
         if (request.equals("settings") || request.equals("open settings")
-                || request.equals("open phone settings") || request.equals("launch settings")) {
+                || request.equals("open my settings") || request.equals("open phone settings")
+                || request.equals("launch settings")) {
             openSettings();
             return true;
         }
@@ -478,6 +542,13 @@ public class MainActivity extends Activity {
             openShortcut(app);
             return true;
         }
+        String appName = extractAppTarget(request);
+        if (appName != null) {
+            if (openInstalledAppByName(appName)) {
+                respondToBoss("Opening " + appName + " for you, Boss.");
+                return true;
+            }
+        }
         return false;
     }
 
@@ -485,33 +556,62 @@ public class MainActivity extends Activity {
         if (command.equals("check battery") || command.equals("battery")
                 || command.equals("check battery percentage") || command.equals("battery percentage")
                 || command.equals("battery status") || command.equals("am i charging")
-                || command.equals("check charging status") || command.equals("charging status")) {
+                || command.equals("check charging status") || command.equals("charging status")
+                || command.equals("check my battery")
+                || command.equals("battery information") || command.equals("battery info")
+                || command.equals("what is my battery level")) {
             reportBatteryStatus();
+            return true;
+        }
+        if (command.equals("storage") || command.equals("storage status")
+                || command.equals("check storage") || command.equals("phone storage")
+                || command.equals("how much storage is available")
+                || command.equals("how much storage do i have left")
+                || command.equals("storage information") || command.equals("storage info")) {
+            reportStorageStatus();
+            return true;
+        }
+        if (command.equals("read notifications") || command.equals("read my notifications")
+                || command.equals("check notifications")) {
+            readNotifications();
+            return true;
+        }
+        if (command.equals("take screenshot") || command.equals("take a screenshot")
+                || command.equals("screenshot")) {
+            respondToBoss("Android does not let ordinary apps capture the screen silently. "
+                + "Please use your device's screenshot buttons or system controls.");
             return true;
         }
         if (command.equals("check internet") || command.equals("check internet connectivity")
                 || command.equals("internet status") || command.equals("network status")
-                || command.equals("am i connected to the internet")) {
+                || command.equals("am i connected to the internet")
+                || command.equals("check network status")) {
             reportNetworkStatus();
             return true;
         }
-        if (command.equals("increase volume") || command.equals("volume up")
-                || command.equals("turn the volume up")) {
+        if (command.equals("increase volume") || command.equals("increase my volume")
+                || command.equals("volume up")
+                || command.equals("turn the volume up") || command.equals("turn volume up")
+                || command.equals("raise volume")) {
             adjustVolume(AudioManager.ADJUST_RAISE);
             return true;
         }
-        if (command.equals("reduce volume") || command.equals("lower volume")
-                || command.equals("volume down") || command.equals("turn the volume down")) {
+        if (command.equals("reduce volume") || command.equals("decrease my volume")
+                || command.equals("lower volume")
+                || command.equals("volume down") || command.equals("turn the volume down")
+                || command.equals("turn volume down")) {
             adjustVolume(AudioManager.ADJUST_LOWER);
             return true;
         }
-        if (command.equals("turn on flashlight") || command.equals("flashlight on")
-                || command.equals("turn on the flashlight")) {
+        if (command.equals("turn on flashlight") || command.equals("turn on my flashlight")
+                || command.equals("flashlight on")
+                || command.equals("turn on the flashlight") || command.equals("turn flashlight on")) {
             setFlashlight(true);
             return true;
         }
-        if (command.equals("turn off flashlight") || command.equals("flashlight off")
-                || command.equals("turn off the flashlight")) {
+        if (command.equals("turn off flashlight") || command.equals("turn off my flashlight")
+                || command.equals("flashlight off")
+                || command.equals("turn off the flashlight") || command.equals("turn flashlight off")) {
             setFlashlight(false);
             return true;
         }
@@ -525,11 +625,16 @@ public class MainActivity extends Activity {
             reduceBrightness();
             return true;
         }
-        if (command.equals("open wifi settings") || command.equals("open wi fi settings")) {
+        if (command.equals("open wifi settings") || command.equals("open wi fi settings")
+                || command.equals("wifi settings") || command.equals("wi fi settings")
+                || command.equals("open wifi") || command.equals("turn on wifi")
+                || command.equals("turn off wifi")) {
             openSettingsPage(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi settings");
             return true;
         }
-        if (command.equals("open bluetooth settings")) {
+        if (command.equals("open bluetooth settings") || command.equals("bluetooth settings")
+                || command.equals("open bluetooth") || command.equals("turn on bluetooth")
+                || command.equals("turn off bluetooth")) {
             openSettingsPage(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth settings");
             return true;
         }
@@ -601,6 +706,223 @@ public class MainActivity extends Activity {
         respondToBoss(connected
             ? "Your device has a working internet connection, Boss."
             : "Your device is not currently connected to the internet, Boss.");
+    }
+
+    private void reportStorageStatus() {
+        try {
+            StatFs storage = new StatFs(Environment.getDataDirectory().getPath());
+            long available = storage.getAvailableBytes();
+            long total = storage.getTotalBytes();
+            respondToBoss("This device has " + android.text.format.Formatter.formatFileSize(this, available)
+                + " available out of " + android.text.format.Formatter.formatFileSize(this, total)
+                + " of internal storage, Boss.");
+        } catch (IllegalArgumentException | SecurityException e) {
+            respondToBoss("I couldn't read the device's storage information, Boss.");
+        }
+    }
+
+    private void readNotifications() {
+        android.content.ComponentName listener =
+            new android.content.ComponentName(this, AtlasNotificationListener.class);
+        String enabledListeners = Settings.Secure.getString(
+            getContentResolver(), "enabled_notification_listeners");
+        if (enabledListeners == null || !enabledListeners.contains(listener.flattenToString())) {
+            if (startExternalActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) {
+                respondToBoss("Please enable ATLAS notification access in Android settings, "
+                    + "then ask me to read notifications again, Boss.");
+            } else {
+                respondToBoss("Android notification access settings are unavailable on this device, Boss.");
+            }
+            return;
+        }
+        ArrayList<String> notifications = AtlasNotificationListener.getRecentNotifications();
+        if (notifications.isEmpty()) {
+            respondToBoss("I don't have any recent notification text to read, Boss.");
+            return;
+        }
+        StringBuilder summary = new StringBuilder("Your recent notifications, Boss. ");
+        int count = Math.min(3, notifications.size());
+        for (int i = 0; i < count; i++) {
+            summary.append(notifications.get(i));
+            if (i + 1 < count) summary.append(". ");
+        }
+        respondToBoss(summary.toString());
+    }
+
+    private void callContact(String name) {
+        if (name.isEmpty()) {
+            respondToBoss("Tell me the contact's name you'd like to call, Boss.");
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingContactCall = name;
+            status.setText("Contacts permission is needed to find that person, Boss.");
+            requestPermissions(new String[]{android.Manifest.permission.READ_CONTACTS},
+                REQUEST_CONTACTS);
+            return;
+        }
+        dialContact(name);
+    }
+
+    private void dialContact(String name) {
+        ArrayList<String> labels = new ArrayList<>();
+        ArrayList<String> numbers = new ArrayList<>();
+        String selection = ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?";
+        try (Cursor cursor = getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER},
+                selection, new String[]{"%" + name + "%"},
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE NOCASE ASC")) {
+            while (cursor != null && cursor.moveToNext() && labels.size() < 20) {
+                String displayName = cursor.getString(0);
+                String number = cursor.getString(1);
+                if (displayName == null || number == null || number.trim().isEmpty()) continue;
+                labels.add(displayName + "  " + number);
+                numbers.add(number);
+            }
+        } catch (SecurityException e) {
+            respondToBoss("Android denied access to your contacts, Boss.");
+            return;
+        }
+        if (numbers.isEmpty()) {
+            respondToBoss("I couldn't find a phone number for " + name + " in your contacts, Boss.");
+            return;
+        }
+        if (numbers.size() > 1) {
+            new AlertDialog.Builder(this)
+                .setTitle("Choose a contact to call, Boss")
+                .setItems(labels.toArray(new String[0]),
+                    (dialog, index) -> openDialerForContact(labels.get(index), numbers.get(index)))
+                .setNegativeButton("Cancel", null)
+                .show();
+        } else {
+            openDialerForContact(labels.get(0), numbers.get(0));
+        }
+    }
+
+    private void openDialerForContact(String label, String number) {
+        Intent dial = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null));
+        if (startExternalActivity(dial)) {
+            respondToBoss("Opening the dialer for " + label
+                + ". Please confirm the number before placing the call, Boss.");
+        } else {
+            respondToBoss("I couldn't open the phone dialer on this device, Boss.");
+        }
+    }
+
+    private void prepareWhatsAppMessage(String command) {
+        String message = command.replaceFirst(
+            "^(?:send |prepare )?whatsapp message\\s*", "").trim();
+        message = message.replaceFirst("\\s+please$", "").trim();
+        if (message.isEmpty()) {
+            respondToBoss("Tell me what you'd like to write in your WhatsApp message, Boss.");
+            return;
+        }
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.setPackage("com.whatsapp");
+        share.putExtra(Intent.EXTRA_TEXT, message);
+        if (startExternalActivity(share)) {
+            respondToBoss("I've prepared that message in WhatsApp. Review it and choose a recipient, Boss.");
+        } else {
+            respondToBoss("WhatsApp isn't installed or couldn't open the message composer, Boss.");
+        }
+    }
+
+    private void setAlarm(String requestedTime) {
+        Matcher matcher = Pattern.compile("^(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?$")
+            .matcher(requestedTime);
+        if (!matcher.matches()) {
+            respondToBoss("Try, set alarm for 7:30 am, Boss.");
+            return;
+        }
+        int hour = Integer.parseInt(matcher.group(1));
+        int minute = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
+        String meridian = matcher.group(3);
+        if (minute > 59 || (meridian == null && hour > 23)
+                || (meridian != null && (hour < 1 || hour > 12))) {
+            respondToBoss("That alarm time is invalid, Boss.");
+            return;
+        }
+        if (meridian != null) hour = hour % 12 + ("pm".equals(meridian) ? 12 : 0);
+        Intent alarm = new Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, false);
+        if (startExternalActivity(alarm)) {
+            respondToBoss("Opening your alarm app to set the requested alarm, Boss.");
+        } else {
+            respondToBoss("No compatible alarm app is available on this device, Boss.");
+        }
+    }
+
+    private void readUpcomingReminders() {
+        ArrayList<AtlasReminderStore.Reminder> reminders =
+            AtlasReminderStore.getUpcoming(this);
+        Collections.sort(reminders,
+            (first, second) -> Long.compare(first.triggerAt, second.triggerAt));
+        if (reminders.isEmpty()) {
+            respondToBoss("You have no upcoming ATLAS reminders, Boss.");
+            return;
+        }
+        StringBuilder response = new StringBuilder("Your upcoming reminders, Boss. ");
+        int count = Math.min(5, reminders.size());
+        try {
+            for (int i = 0; i < count; i++) {
+                AtlasReminderStore.Reminder reminder = reminders.get(i);
+                String text = KeystoreCrypto.decrypt(reminder.ciphertext, reminder.iv);
+                response.append(new SimpleDateFormat("EEE h:mm a", Locale.US)
+                    .format(reminder.triggerAt)).append(": ").append(text);
+                if (i + 1 < count) response.append(". ");
+            }
+        } catch (GeneralSecurityException e) {
+            respondToBoss("I couldn't unlock a saved reminder on this device, Boss.");
+            return;
+        }
+        respondToBoss(response.toString());
+    }
+
+    private void cancelReminder(String command) {
+        boolean cancelAll = command.equals("cancel reminders")
+            || command.equals("cancel all reminders");
+        String requestedText = command.replaceFirst("^cancel reminders?\\s*", "").trim();
+        if (requestedText.equals("all")) cancelAll = true;
+        requestedText = requestedText.replaceFirst("^to\\s+", "").trim();
+        if (!cancelAll && requestedText.isEmpty()) {
+            respondToBoss("Tell me which reminder to cancel, or say cancel all reminders, Boss.");
+            return;
+        }
+        ArrayList<AtlasReminderStore.Reminder> reminders =
+            AtlasReminderStore.getUpcoming(this);
+        int cancelled = 0;
+        for (AtlasReminderStore.Reminder reminder : reminders) {
+            boolean matches = cancelAll;
+            if (!matches) {
+                try {
+                    String text = KeystoreCrypto.decrypt(reminder.ciphertext, reminder.iv);
+                    matches = text.toLowerCase(Locale.US).contains(requestedText);
+                } catch (GeneralSecurityException e) {
+                    respondToBoss("I couldn't unlock a saved reminder to safely cancel it, Boss.");
+                    return;
+                }
+            }
+            if (!matches) continue;
+            Intent alarmIntent = new Intent(this, ReminderReceiver.class);
+            alarmIntent.setData(Uri.parse("atlas-reminder://" + reminder.id));
+            PendingIntent pending = PendingIntent.getBroadcast(this, reminder.id, alarmIntent,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+            if (pending != null) {
+                AlarmManager alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
+                if (alarmManager != null) alarmManager.cancel(pending);
+                pending.cancel();
+            }
+            AtlasReminderStore.remove(this, reminder.id);
+            cancelled++;
+        }
+        respondToBoss(cancelled == 0 ? "I couldn't find a matching upcoming reminder, Boss."
+            : "Cancelled " + cancelled + (cancelled == 1 ? " reminder, Boss." : " reminders, Boss."));
     }
 
     private void setFlashlight(boolean enabled) {
@@ -680,12 +1002,22 @@ public class MainActivity extends Activity {
     }
 
     private void handleReminderCommand(String command) {
+        Matcher timeAtEnd = Pattern.compile(
+            "^remind me to (.{1,200}) at (\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?$")
+            .matcher(command);
+        String reminderCommand = command;
+        if (timeAtEnd.matches()) {
+            String time = timeAtEnd.group(2)
+                + (timeAtEnd.group(3) == null ? "" : ":" + timeAtEnd.group(3))
+                + (timeAtEnd.group(4) == null ? "" : " " + timeAtEnd.group(4));
+            reminderCommand = "remind me at " + time + " to " + timeAtEnd.group(1);
+        }
         Matcher relative = Pattern.compile(
             "^remind me in (\\d{1,6}) (seconds?|minutes?|hours?|days?) to (.{1,200})$")
             .matcher(command);
         Matcher atTime = Pattern.compile(
             "^remind me at (\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)? to (.{1,200})$")
-            .matcher(command);
+            .matcher(reminderCommand);
         long triggerAt;
         String reminderText;
         if (relative.matches()) {
@@ -810,6 +1142,13 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        if (!AtlasReminderStore.save(this, reminderId, triggerAt,
+                encryptedReminder.ciphertext, encryptedReminder.iv)) {
+            alarmManager.cancel(pendingIntent);
+            pendingIntent.cancel();
+            respondToBoss("I couldn't safely save that reminder on this device, Boss.");
+            return;
+        }
         String reminderTime = new SimpleDateFormat("h:mm a", Locale.US)
             .format(triggerAt);
         respondToBoss(exact
@@ -825,6 +1164,7 @@ public class MainActivity extends Activity {
 
     private String stripWakeWord(String command) {
         String stripped = command;
+        if (stripped.equals("hey atlas") || stripped.equals("atlas")) return "";
         if (stripped.startsWith("hey atlas ")) stripped = stripped.substring(10).trim();
         else if (stripped.startsWith("atlas ")) stripped = stripped.substring(6).trim();
         else if (stripped.endsWith(" atlas")) stripped = stripped.substring(0, stripped.length() - 6).trim();
@@ -961,9 +1301,8 @@ public class MainActivity extends Activity {
     }
 
     private String appShortcutFor(String command) {
-        String appName = command.replaceFirst("^(?:open|launch|start)\\s+", "")
-            .replaceFirst("\\s+please$", "").trim();
-        if (appName.equals(command)) return null;
+        String appName = extractAppTarget(command);
+        if (appName == null) return null;
         if (appName.equals("google") || appName.equals("google search")) return "Google";
         if (appName.equals("youtube")) return "YouTube";
         if (appName.equals("chrome") || appName.equals("browser")
@@ -980,6 +1319,36 @@ public class MainActivity extends Activity {
         if (appName.equals("messages") || appName.equals("text messages")) return "Messages";
         if (appName.equals("phone") || appName.equals("dialer")) return "Phone";
         return null;
+    }
+
+    private String extractAppTarget(String command) {
+        String target = command.replaceFirst(
+            "^(?:please\\s+)?(?:open|launch|start|take me to|bring me to|go to|navigate to|"
+                + "show me|i want to use|could you open|can you open)\\s+", "")
+            .replaceFirst("\\s+please$", "").trim();
+        if (target.equals(command) || target.isEmpty()) return null;
+        return target.replaceFirst("^my\\s+", "")
+            .replaceFirst("\\s+app$", "").trim();
+    }
+
+    private boolean openInstalledAppByName(String requestedName) {
+        Intent launcherIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        java.util.List<android.content.pm.ResolveInfo> launchers =
+            getPackageManager().queryIntentActivities(launcherIntent, 0);
+        String requested = requestedName.toLowerCase(Locale.US).trim();
+        android.content.pm.ResolveInfo match = null;
+        for (android.content.pm.ResolveInfo launcher : launchers) {
+            CharSequence labelValue = launcher.loadLabel(getPackageManager());
+            String label = labelValue == null ? "" : labelValue.toString().trim();
+            if (label.equalsIgnoreCase(requested)) {
+                match = launcher;
+                break;
+            }
+        }
+        if (match == null) return false;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(
+            match.activityInfo.packageName);
+        return launch != null && startExternalActivity(launch);
     }
 
     private void openShortcut(String app) {
@@ -1331,6 +1700,16 @@ public class MainActivity extends Activity {
                 addVoiceNotificationShortcut();
             } else {
                 respondToBoss("Notification permission was denied, so I couldn't add the voice shortcut, Boss.");
+            }
+        } else if (requestCode == REQUEST_CONTACTS) {
+            String contactName = pendingContactCall;
+            pendingContactCall = null;
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    && contactName != null) {
+                dialContact(contactName);
+            } else {
+                respondToBoss("Contacts permission was denied, so I couldn't find that person, Boss.");
             }
         }
     }
