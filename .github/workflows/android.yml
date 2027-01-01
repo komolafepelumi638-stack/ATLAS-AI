@@ -32,18 +32,16 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Restore permanent signing key when configured
-        if: github.ref_name == 'main' || github.ref_name == 'master'
+      - name: Run unit tests
+        run: gradle --no-daemon --stacktrace testDebugUnitTest
+
+      - name: Restore permanent signing key
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           ATLAS_DEBUG_KEYSTORE_BASE64: ${{ secrets.ATLAS_DEBUG_KEYSTORE_BASE64 }}
           ATLAS_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_DEBUG_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "$ATLAS_DEBUG_KEYSTORE_BASE64" && -z "$ATLAS_DEBUG_KEYSTORE_PASSWORD" ]]; then
-            echo "ATLAS_SIGNING_CONFIGURED=false" >> "$GITHUB_ENV"
-            echo "::notice::Permanent signing secrets are unavailable; building a debug APK with Android's local debug key."
-            exit 0
-          fi
           if [[ -z "$ATLAS_DEBUG_KEYSTORE_BASE64" || -z "$ATLAS_DEBUG_KEYSTORE_PASSWORD" ]]; then
             echo "::error::Both ATLAS_DEBUG_KEYSTORE_BASE64 and ATLAS_DEBUG_KEYSTORE_PASSWORD must be configured."
             exit 1
@@ -73,21 +71,36 @@ jobs:
             printf 'ATLAS_DEBUG_KEYSTORE_PATH=%s\n' "$keystore_file"
             printf 'ATLAS_DEBUG_KEYSTORE_PASSWORD=%s\n' "$ATLAS_DEBUG_KEYSTORE_PASSWORD"
             printf 'ATLAS_SIGNING_CERT_SHA256=%s\n' "$fingerprint"
-            printf 'ATLAS_SIGNING_CONFIGURED=true\n'
           } >> "$GITHUB_ENV"
 
-      - name: Run unit tests
-        run: gradle --no-daemon --stacktrace testDebugUnitTest
-
-      - name: Build debug APK
-        run: gradle --no-daemon --stacktrace assembleDebug
+      - name: Build signed release APK
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: gradle --no-daemon --stacktrace assembleRelease
 
       - name: Verify APK identity, integrity, SDK, and certificate
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
-          apk="app/build/outputs/apk/debug/app-debug.apk"
+          apk="app/build/outputs/apk/release/app-release.apk"
           test -s "$apk"
-          test "$(basename "$apk")" = "app-debug.apk"
+          test "$(basename "$apk")" = "app-release.apk"
+
+          unzip -t "$apk" >/dev/null
+          apk_entries="$(unzip -Z1 "$apk")"
+          for required_entry in \
+            AndroidManifest.xml \
+            classes.dex \
+            resources.arsc \
+            res/layout/activity_main.xml \
+            res/layout/activity_voice_activation.xml \
+            res/layout/widget_atlas.xml \
+            res/xml/atlas_widget_info.xml \
+            res/mipmap-anydpi-v26/ic_launcher.xml; do
+            if ! grep -Fxq "$required_entry" <<< "$apk_entries"; then
+              echo "::error::The APK is missing required application content: $required_entry"
+              exit 1
+            fi
+          done
 
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [[ -z "$sdk_root" || ! -d "$sdk_root/build-tools" ]]; then
@@ -103,13 +116,11 @@ jobs:
 
           signature_report="$RUNNER_TEMP/atlas-apk-signature.txt"
           "$apksigner" verify --verbose --print-certs "$apk" > "$signature_report"
-          if [[ "${ATLAS_SIGNING_CONFIGURED:-false}" == "true" ]]; then
-            apk_fingerprint="$(sed -nE 's/.*certificate SHA-256 digest: ([[:xdigit:]:]+).*/\1/p' \
-              "$signature_report" | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-            if [[ "$apk_fingerprint" != "$ATLAS_SIGNING_CERT_SHA256" ]]; then
-              echo "::error::The APK was not signed with the configured permanent ATLAS certificate."
-              exit 1
-            fi
+          apk_fingerprint="$(sed -nE 's/.*certificate SHA-256 digest: ([[:xdigit:]:]+).*/\1/p' \
+            "$signature_report" | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          if [[ "$apk_fingerprint" != "$ATLAS_SIGNING_CERT_SHA256" ]]; then
+            echo "::error::The APK was not signed with the configured permanent ATLAS certificate."
+            exit 1
           fi
 
           badging="$RUNNER_TEMP/atlas-apk-badging.txt"
@@ -117,17 +128,34 @@ jobs:
           grep -Fq "package: name='com.atlas.assistant'" "$badging"
           grep -Fq "sdkVersion:'23'" "$badging"
           grep -Fq "targetSdkVersion:'36'" "$badging"
-          if [[ "${ATLAS_SIGNING_CONFIGURED:-false}" == "true" ]]; then
-            echo "Verified package com.atlas.assistant, minSdk 23, targetSdk 36, APK integrity, and permanent signing certificate."
-          else
-            echo "Verified package com.atlas.assistant, minSdk 23, targetSdk 36, and APK integrity."
+          if grep -Fxq "application-debuggable" "$badging"; then
+            echo "::error::Release APK must not be debuggable."
+            exit 1
           fi
+          permissions="$("$aapt" dump permissions "$apk")"
+          for permission in \
+            android.permission.INTERNET \
+            android.permission.RECORD_AUDIO \
+            android.permission.ACCESS_NETWORK_STATE \
+            android.permission.CAMERA \
+            android.permission.POST_NOTIFICATIONS \
+            android.permission.READ_CONTACTS \
+            com.android.alarm.permission.SET_ALARM \
+            android.permission.WRITE_SETTINGS; do
+            if ! grep -Fq "uses-permission: name='$permission'" <<< "$permissions"; then
+              echo "::error::The APK is missing required permission $permission"
+              exit 1
+            fi
+          done
+          echo "Verified release APK package, permissions, contents, SDK levels, integrity, and permanent signing certificate."
           echo "APK file size: $(stat -c %s "$apk") bytes"
+          echo "APK SHA-256: $(sha256sum "$apk" | cut -d' ' -f1)"
 
-      - name: Upload debug APK
+      - name: Upload signed release APK
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         uses: actions/upload-artifact@v4
         with:
-          name: ATLAS-debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ATLAS-release-APK
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14

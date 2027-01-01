@@ -28,9 +28,9 @@ WHAT IT INCLUDES
 
 BUILD
 Every push triggers the Android build workflow; pull requests targeting main/master also run it.
-It can also be started manually from the Actions tab. Download the ATLAS-debug-APK artifact from
-the completed run. The APK output path is:
-app/build/outputs/apk/debug/app-debug.apk
+It can also be started manually from the Actions tab. Download the ATLAS-release-APK artifact
+from the completed run. The APK output path is:
+app/build/outputs/apk/release/app-release.apk
 
 The project uses Android Gradle Plugin 8.13.2, Gradle 8.13, Java 17, and Android SDK 36
 (Android 16). It has no third-party runtime dependencies. Groq keys are encrypted locally with
@@ -63,13 +63,19 @@ Configure these repository Actions secrets to keep the same signing certificate 
 
 Add them in the repository at Settings > Secrets and variables > Actions > New repository secret.
 Keep the keystore and password files separate and private. Never commit or share either value in
-source code, issues, or workflow logs. On main/master pushes, configured secrets sign the APK permanently. Other branches build an
-installable debug APK with the runner's temporary Android debug key; that APK cannot update an
-install signed with another certificate and may require uninstalling before a later CI build can
-be installed.
-The workflow verifies APK signature, integrity, package name, min/target SDK, and (when configured)
-the permanent certificate fingerprint before publishing the artifact. Release builds should use
-the permanent signing credentials.
+source code, issues, or workflow logs. Every CI release APK requires these secrets and is signed
+with the same permanent certificate; the workflow fails rather than falling back to Android's
+temporary debug key. Pull requests from forks still run unit tests but do not build or publish an
+APK because GitHub does not provide repository secrets to those runs.
+The workflow verifies APK signature, integrity, package name, required permissions, included
+application files, min/target SDK, and the permanent certificate fingerprint before publishing.
+Changing the signing certificate prevents in-place updates; an app installed with a different
+certificate must be uninstalled before installing this build.
+
+A consistent signing certificate preserves app identity and update compatibility, but does not
+guarantee that Play Protect will allow sideloading. Play Protect may block or warn about an app
+based on the developer certificate's reputation or the app's distribution history; rebuilding
+does not automatically establish that reputation.
 
 The supplied background image was not present in the repository or uploaded project files.
 The home screen therefore uses original vector artwork and layered navy/blue gradients instead.
