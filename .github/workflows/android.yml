@@ -89,18 +89,16 @@ jobs:
           apk_entries="$(unzip -Z1 "$apk")"
           for required_entry in \
             AndroidManifest.xml \
-            classes.dex \
-            resources.arsc \
-            res/layout/activity_main.xml \
-            res/layout/activity_voice_activation.xml \
-            res/layout/widget_atlas.xml \
-            res/xml/atlas_widget_info.xml \
-            res/mipmap-anydpi-v26/ic_launcher.xml; do
+            resources.arsc; do
             if ! grep -Fxq "$required_entry" <<< "$apk_entries"; then
               echo "::error::The APK is missing required application content: $required_entry"
               exit 1
             fi
           done
+          if ! grep -Eq '^classes([0-9]+)?\.dex$' <<< "$apk_entries"; then
+            echo "::error::The APK does not contain compiled application classes."
+            exit 1
+          fi
 
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [[ -z "$sdk_root" || ! -d "$sdk_root/build-tools" ]]; then
@@ -113,6 +111,19 @@ jobs:
             echo "::error::Android apksigner and aapt are required to verify the APK."
             exit 1
           fi
+
+          resource_table="$("$aapt" dump resources "$apk")"
+          for required_resource in \
+            layout/activity_main \
+            layout/activity_voice_activation \
+            layout/widget_atlas \
+            xml/atlas_widget_info \
+            mipmap-anydpi-v26/ic_launcher; do
+            if ! grep -Fq "$required_resource" <<< "$resource_table"; then
+              echo "::error::The APK resource table is missing $required_resource"
+              exit 1
+            fi
+          done
 
           signature_report="$RUNNER_TEMP/atlas-apk-signature.txt"
           "$apksigner" verify --verbose --print-certs "$apk" > "$signature_report"
