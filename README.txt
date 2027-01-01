@@ -27,7 +27,7 @@ WHAT IT INCLUDES
 - Reminders delivered through Android notifications; reminder text is encrypted until delivery
 
 BUILD
-Pushes to main/master and pull requests targeting those branches run the Android build workflow.
+Every push triggers the Android build workflow; pull requests targeting main/master also run it.
 It can also be started manually from the Actions tab. Download the ATLAS-debug-APK artifact from
 the completed run. The APK output path is:
 app/build/outputs/apk/debug/app-debug.apk
@@ -63,9 +63,10 @@ Configure these repository Actions secrets to keep the same signing certificate 
 
 Add them in the repository at Settings > Secrets and variables > Actions > New repository secret.
 Keep the keystore and password files separate and private. Never commit or share either value in
-source code, issues, or workflow logs. If both secrets are absent, CI still creates an installable
-debug APK using the runner's temporary Android debug key; that APK cannot update an install signed
-with another certificate and may require uninstalling before a later CI build can be installed.
+source code, issues, or workflow logs. On main/master pushes, configured secrets sign the APK permanently. Other branches build an
+installable debug APK with the runner's temporary Android debug key; that APK cannot update an
+install signed with another certificate and may require uninstalling before a later CI build can
+be installed.
 The workflow verifies APK signature, integrity, package name, min/target SDK, and (when configured)
 the permanent certificate fingerprint before publishing the artifact. Release builds should use
 the permanent signing credentials.

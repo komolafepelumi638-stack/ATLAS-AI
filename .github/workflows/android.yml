@@ -2,7 +2,6 @@ name: Build ATLAS APK
 
 on:
   push:
-    branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -34,6 +33,7 @@ jobs:
           gradle-version: "8.13"
 
       - name: Restore permanent signing key when configured
+        if: github.ref_name == 'main' || github.ref_name == 'master'
         env:
           ATLAS_DEBUG_KEYSTORE_BASE64: ${{ secrets.ATLAS_DEBUG_KEYSTORE_BASE64 }}
           ATLAS_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_DEBUG_KEYSTORE_PASSWORD }}
