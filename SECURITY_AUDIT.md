@@ -124,6 +124,46 @@ here that it caused the block.
 The APK reports package `com.atlas.assistant`, version `1.0` / version code
 `1`, min SDK 23 and target SDK 36.
 
+## V3 signing follow-up
+
+The existing `atlasPermanent` signing configuration supports V3 with the
+repository's Android Gradle Plugin 8.13.2. V1 and V2 remain explicitly enabled,
+and V3 is now explicitly enabled on that same signing configuration. This
+changes the APK signature block, not the signing key or app code. Devices before
+Android 9 can continue to verify the APK with V2 or V1; Android 16 supports V3.
+V4 remains disabled: it is optional for this standalone APK and normally uses a
+separate `.idsig` file for incremental installation.
+
+The release build and the scheme verifier passed in
+[GitHub Actions run 53122131620](https://github.com/komolafepelumi638-stack/ATLAS-AI/actions/runs/53122131620)
+for commit `bd025bb04fcb8842ffa2d6a44d8024c50c94898a`. The uploaded
+`ATLAS-release-APK` artifact is 65,674 bytes with SHA-256
+`eb595efe2b2e7520b4ac4c1857a255dca78eafe30abaa0b093344bf1af92566e`.
+
+| Scheme | Verified |
+|---|---:|
+| V1 (JAR signing) | Yes |
+| V2 (APK Signature Scheme v2) | Yes |
+| V3 (APK Signature Scheme v3) | Yes |
+| V4 (APK Signature Scheme v4) | No |
+
+`apksigner` verification of the downloaded artifact independently reported the
+same scheme results. Its signer SHA-256 is still
+`0E:4D:04:8D:29:15:BD:97:53:33:85:67:73:FA:43:E6:DD:77:F2:B1:47:16:D0:63:ED:3D:E9:AA:C7:A2:55:8F`;
+the CI job also checked it against the certificate in the configured
+persistent keystore. The artifact reports min SDK 23 and target SDK 36.
+
+The workflow's `testDebugUnitTest` task succeeded, but Gradle reported
+`testDebugUnitTest NO-SOURCE`: this repository currently has no unit-test
+sources. The release build, certificate comparison, all four signature-scheme
+assertions, package/SDK/permission checks, and artifact upload succeeded.
+Signing credentials remained in GitHub Actions secrets and were not printed.
+
+This update establishes V3 signing support and verifies the new artifact; it
+does not establish that V3 was the cause of the earlier Play Protect warning or
+that Play Protect will accept the new APK. No installation test or Play Protect
+verdict is available.
+
 ## Libraries and behavior review
 
 `app/build.gradle` declares no runtime dependencies. The APK contains no bundled
