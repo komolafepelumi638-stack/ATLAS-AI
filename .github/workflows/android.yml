@@ -134,6 +134,19 @@ jobs:
             exit 1
           fi
 
+          for expected_scheme in \
+            "Verified using v1 scheme (JAR signing): true" \
+            "Verified using v2 scheme (APK Signature Scheme v2): true" \
+            "Verified using v3 scheme (APK Signature Scheme v3): true" \
+            "Verified using v4 scheme (APK Signature Scheme v4): false"; do
+            if ! grep -Fxq "$expected_scheme" "$signature_report"; then
+              echo "::error::APK signing scheme verification did not match: $expected_scheme"
+              cat "$signature_report"
+              exit 1
+            fi
+          done
+          grep -E '^Verified using v[1-4] scheme' "$signature_report"
+
           badging="$RUNNER_TEMP/atlas-apk-badging.txt"
           "$aapt" dump badging "$apk" > "$badging"
           grep -Fq "package: name='com.atlas.assistant'" "$badging"
